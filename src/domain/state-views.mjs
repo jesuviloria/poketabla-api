@@ -1,0 +1,19 @@
+import { standings } from './spreadsheet.mjs';
+
+export const tournamentInfo = ({ id, name, active, players }) => ({ id, name, active, playerCount: players.length });
+export const userInfo = ({ id, name, email, role, storeId, active, mustChangePassword, passwordResetRequestedAt }) => ({
+  id, name, email, role, storeId, active, mustChangePassword: Boolean(mustChangePassword),
+  passwordResetRequestedAt: passwordResetRequestedAt ?? null
+});
+
+export const storeById = (data, id) => data.stores.find((store) => store.id === id);
+export const listTournaments = (data, storeId) => data.tournaments.filter((t) => t.storeId === storeId);
+export const directoryStore = (data, { id, name, city, country, countryCode, state, stateCode, place, cardImage = '' }) => ({
+  id, name, city, country, countryCode, state, stateCode, place, cardImage,
+  tournamentCount: listTournaments(data, id).filter((t) => t.active).length
+});
+export const viewStore = (data, store, includeInactive) => ({
+  store: directoryStore(data, store),
+  tournaments: listTournaments(data, store.id).filter((t) => includeInactive || t.active)
+    .map((t) => ({ ...tournamentInfo(t), players: standings(t.players) }))
+});
