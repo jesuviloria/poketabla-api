@@ -8,6 +8,24 @@ import { userInfo, viewStore } from '../domain/state-views.mjs';
 import { storeLocationChanges } from '../domain/store-location.mjs';
 import { fail, hashPassword, required } from '../domain/validation.mjs';
 import { owner, requireChangedPassword, storeScope } from '../middlewares/auth.middleware.mjs';
+import { ResendError } from '../services/mailer.mjs';
+
+async function welcomeEmailStatus(sendWelcomeEmail, storeActive, account) {
+  if (!storeActive) return { sent: false, reason: 'La tienda está inactiva.' };
+  if (!sendWelcomeEmail) return { sent: false, reason: 'El envío de correo no está configurado.' };
+  try {
+    await sendWelcomeEmail(account);
+    return { sent: true };
+  } catch (error) {
+    console.error('No se pudo enviar el correo de bienvenida.');
+    const reason = error instanceof ResendError
+      ? error.status === 403
+        ? 'Resend rechazó el remitente o la clave (HTTP 403). Revisa los permisos del dominio en Resend.'
+        : 'Resend no aceptó el correo (HTTP ' + error.status + ').'
+      : 'No se pudo completar el envío a Resend.';
+    return { sent: false, reason };
+  }
+}
 
 export function superAdminRoutes(db, auth, sendWelcomeEmail) {
   const router = Router();
@@ -72,12 +90,8 @@ export function superAdminRoutes(db, auth, sendWelcomeEmail) {
       recordAudit(draft, req, req.user, 'user.create', 'user', item.id, { storeId });
       return { user: userInfo(item), storeName: store.name, storeActive: store.active };
     });
-    res.status(201).json(user);
-    if (sendWelcomeEmail && storeActive) {
-      void sendWelcomeEmail({ email, name, storeName, temporaryPassword: password }).catch(() => {
-        console.error('No se pudo enviar el correo de bienvenida.');
-      });
-    }
+    const welcomeEmail = await welcomeEmailStatus(sendWelcomeEmail, storeActive, { email, name, storeName, temporaryPassword: password });
+    res.status(201).json({ ...user, welcomeEmail });
   });
   router.patch('/users/:id', async (req, res) => {
     const { active, password } = req.body ?? {};

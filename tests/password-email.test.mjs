@@ -84,7 +84,7 @@ test('Resend entrega un enlace de recuperación sin revelar cuentas ni errores d
     .filter(({ action }) => action === 'auth.password_reset_email').length, 1);
 });
 
-test('Crear un administrador envía su contraseña temporal al correo y no espera a Resend', { timeout: 10_000 }, async (t) => {
+test('Crear un administrador informa si Resend aceptó el correo sin perder la cuenta si falla', { timeout: 10_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'poketabla-welcome-test-'));
   const dbPath = join(dir, 'state.json');
   const appUrl = 'https://poketabla.example.test';
@@ -107,17 +107,16 @@ test('Crear un administrador envía su contraseña temporal al correo y no esper
   assert.ok(token);
 
   const originalFetch = globalThis.fetch;
-  const sent = Promise.withResolvers();
-  const providerResponse = Promise.withResolvers();
-  const failed = Promise.withResolvers();
-  let deliveryCount = 0;
+  const deliveries = [];
+  const errors = [];
   t.mock.method(globalThis, 'fetch', (url, options) => {
     if (url !== 'https://api.resend.com/emails') return originalFetch(url, options);
-    deliveryCount++;
-    sent.resolve(options);
-    return providerResponse.promise;
+    deliveries.push(options);
+    return Promise.resolve(deliveries.length === 1
+      ? new Response(null, { status: 200 })
+      : new Response('Error privado del proveedor', { status: 403 }));
   });
-  t.mock.method(console, 'error', (message) => failed.resolve(message));
+  t.mock.method(console, 'error', (message) => errors.push(message));
 
   const account = { name: 'Ana & Co.', email: 'ana@example.test', password: '<Temporal & "prueba">', storeId: 'pokecenter' };
   const created = await request('/superadmin/users', account, token);
@@ -125,8 +124,9 @@ test('Crear un administrador envía su contraseña temporal al correo y no esper
   const user = await created.json();
   assert.equal(user.mustChangePassword, true);
   assert.equal(user.email, account.email);
+  assert.deepEqual(user.welcomeEmail, { sent: true });
   assert.ok(!JSON.stringify(user).includes(account.password));
-  const { body } = await sent.promise;
+  const { body } = deliveries[0];
   const mail = JSON.parse(body);
   assert.deepEqual(mail.to, [account.email]);
   assert.equal(mail.subject, 'Te damos la bienvenida a PokeTabla');
@@ -140,18 +140,25 @@ test('Crear un administrador envía su contraseña temporal al correo y no esper
   assert.ok(!mail.html.includes(account.password));
   assert.match(mail.html, /te pedirá cambiarla al iniciar sesión por primera vez/);
 
-  providerResponse.resolve(new Response('Error privado del proveedor', { status: 503 }));
-  assert.equal(await failed.promise, 'No se pudo enviar el correo de bienvenida.');
+  const rejected = await request('/superadmin/users', { ...account, email: 'admin-fallido@example.test' }, token);
+  assert.equal(rejected.status, 201);
+  const rejectedUser = await rejected.json();
+  assert.equal(rejectedUser.welcomeEmail.sent, false);
+  assert.match(rejectedUser.welcomeEmail.reason, /HTTP 403/);
+  assert.doesNotMatch(rejectedUser.welcomeEmail.reason, /Error privado del proveedor/);
+  assert.deepEqual(errors, ['No se pudo enviar el correo de bienvenida.']);
   const state = await readFile(dbPath, 'utf8');
   assert.ok(!state.includes(JSON.stringify(account.password)));
   const { users } = JSON.parse(state);
   assert.ok(users.some(({ id }) => id === user.id));
+  assert.ok(users.some(({ id }) => id === rejectedUser.id));
 
   const store = await request('/superadmin/stores', { name: 'Tienda inactiva', city: 'Pereira', active: false }, token);
   assert.equal(store.status, 201);
   const inactiveAccount = { ...account, email: 'admin-inactivo@example.test', storeId: (await store.json()).id };
   const inactive = await request('/superadmin/users', inactiveAccount, token);
   assert.equal(inactive.status, 201);
+  assert.deepEqual((await inactive.json()).welcomeEmail, { sent: false, reason: 'La tienda está inactiva.' });
   assert.equal((await request('/login', { email: inactiveAccount.email, password: inactiveAccount.password })).status, 403);
-  assert.equal(deliveryCount, 1);
+  assert.equal(deliveries.length, 2);
 });
