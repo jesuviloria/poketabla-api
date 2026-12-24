@@ -11,6 +11,7 @@ export function openJsonDatabase(path, initialize, restoreOwner) {
   if (existsSync(path)) {
     current = JSON.parse(readFileSync(path, 'utf8'));
     for (const tournament of current.tournaments) {
+      tournament.date ??= '';
       for (const player of tournament.players ?? []) player.decklist ??= '';
     }
     if (restoreOwner(current)) write(current);
