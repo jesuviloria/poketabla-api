@@ -5,9 +5,10 @@ import multer from 'multer';
 import sharp from 'sharp';
 import { newCode } from '../domain/access-code.mjs';
 import { recordAudit } from '../domain/audit.mjs';
+import { normalizeDecklist } from '../domain/decklist.mjs';
 import { activeUser, authorizedTournament, scopedStore } from '../domain/permissions.mjs';
-import { mergePlayers, readPlayers, storeTemplate, template } from '../domain/spreadsheet.mjs';
-import { listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
+import { mergePlayers, readPlayers, replacePlayers, resultId, storeTemplate, template } from '../domain/spreadsheet.mjs';
+import { auditResults, listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
 import { fail, required } from '../domain/validation.mjs';
 import { requireChangedPassword, storeScope, tournamentScope } from '../middlewares/auth.middleware.mjs';
 
@@ -50,6 +51,23 @@ export function storeToolsRoutes(db, auth) {
       recordAudit(draft, req, user, archived ? 'tournament.archive' : 'tournament.unarchive', 'tournament', tournament.id,
         { storeId: req.store.id });
       return tournamentInfo(tournament);
+    });
+    res.json(result);
+  });
+  router.patch('/tournaments/:id/results/:playerId/decklist', tournamentScope, async (req, res) => {
+    let decklist;
+    try { decklist = normalizeDecklist(req.body?.decklist); }
+    catch (error) { throw fail(400, error.message); }
+    const result = await db.update((draft) => {
+      const user = activeUser(draft, req.user.id, req.user.version);
+      const tournament = authorizedTournament(draft, req.params.id, user);
+      if (tournament.storeId !== req.store.id) throw fail(403, 'No tienes permiso para administrar este torneo.');
+      const player = tournament.players.find((entry) => resultId(entry) === req.params.playerId);
+      if (!player) throw fail(404, 'No se encontró el resultado del jugador.');
+      player.decklist = decklist;
+      recordAudit(draft, req, user, 'standings.decklist.update', 'tournament', tournament.id,
+        { storeId: tournament.storeId, playerId: req.params.playerId, hasDecklist: Boolean(decklist) });
+      return { decklist };
     });
     res.json(result);
   });
@@ -131,13 +149,17 @@ export function storeAdminRoutes(db, auth) {
   router.get('/tournaments/:id/template', tournamentScope, (_req, res) => {
     sendTemplate(res, template());
   });
+  router.get('/tournaments/:id/results', (req, res) => {
+    const tournament = authorizedTournament(req.snapshot, req.params.id, req.user);
+    res.json(auditResults(tournament.players));
+  });
   router.post('/tournaments/:id/import', tournamentScope, upload, async (req, res) => {
     const { mode, forceDuplicate } = req.body ?? {};
     if (!['replace', 'accumulate'].includes(mode)) throw fail(400, 'Selecciona un modo de carga válido.');
     const season = tournamentSeason(req.body?.season);
     const extension = req.file ? extname(req.file.originalname).toLowerCase() : '';
-    if (!req.file || !['.xlsx', '.xls', '.csv'].includes(extension)) {
-      throw fail(400, 'Selecciona un archivo .xlsx, .xls o .csv.');
+    if (!req.file || !['.xlsx', '.xls', '.csv', '.tdf'].includes(extension)) {
+      throw fail(400, 'Selecciona un archivo .xlsx, .xls, .csv o .tdf.');
     }
     const fileHash = createHash('sha256').update(req.file.buffer).digest('hex');
     const entry = await db.update((draft) => {
@@ -154,7 +176,8 @@ export function storeAdminRoutes(db, auth) {
       let rows;
       try {
         rows = readPlayers(req.file.buffer, extension);
-        tournament.players = mergePlayers(mode === 'replace' ? [] : tournament.players, rows, mode === 'accumulate');
+        tournament.players = mode === 'replace' ? replacePlayers(tournament.players, rows)
+          : mergePlayers(tournament.players, rows, true);
       } catch (error) { throw fail(400, error.message); }
       if (season !== undefined) tournament.season = season;
       const record = { id: randomUUID(), storeId: tournament.storeId, tournamentId: tournament.id,

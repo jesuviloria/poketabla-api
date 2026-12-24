@@ -1,5 +1,8 @@
 import { isUtf8 } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import XLSX from 'xlsx';
+import { normalizeDecklist } from './decklist.mjs';
+import { readTom } from './tom-parser.mjs';
 
 const maxRows = 5000;
 const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -13,16 +16,20 @@ const collapseSpaces = (name) => name.replace(/\s+/g, ' ');
 const cellText = (value) => String(value ?? '').trim();
 const fields = {
   name: ['jugador', 'nombre', 'nombredeljugador', 'nombrejugador', 'player', 'playername'],
-  popId: ['popid', 'idpop', 'pop', 'playerid', 'idjugador'],
+  popId: ['popid', 'idpop', 'pop', 'playerid', 'idjugador', 'userid', 'playpokemonid'],
+  firstName: ['firstname', 'nombredepila'],
+  lastName: ['lastname', 'apellido'],
   category: ['categoria', 'category', 'division'],
-  points: ['puntos', 'puntostotales', 'totalpuntos', 'puntaje', 'points', 'totalpoints'],
+  points: ['puntos', 'puntostotales', 'totalpuntos', 'puntaje', 'points', 'totalpoints', 'matchpoints', 'puntosdepartida'],
   wins: ['victorias', 'ganadas', 'wins', 'w'],
   losses: ['derrotas', 'perdidas', 'losses', 'l'],
-  ties: ['empates', 'empatadas', 'ties', 't']
+  ties: ['empates', 'empatadas', 'ties', 'draws', 't', 'd'],
+  decklist: ['decklist', 'mazo', 'listademazo']
 };
 const statFields = ['wins', 'losses', 'ties', 'points'];
 
 export function readPlayers(buffer, extension) {
+  if (extension === '.tdf') return readTom(buffer).players;
   let sheet, rows, range;
   try {
     const input = extension === '.csv' && !buffer.subarray(0, utf8Bom.length).equals(utf8Bom) && isUtf8(buffer)
@@ -40,8 +47,12 @@ export function readPlayers(buffer, extension) {
     const labels = row.map(header);
     const matched = Object.fromEntries(Object.entries(fields).map(([key, aliases]) =>
       [key, labels.findIndex((label) => aliases.includes(label))]));
-    if (matched.name >= 0 && matched.points >= 0) {
+    const hasName = matched.name >= 0 || (extension === '.csv' && matched.firstName >= 0 && matched.lastName >= 0);
+    const hasPoints = matched.points >= 0 ||
+      (extension === '.csv' && ['wins', 'losses', 'ties'].every((key) => matched[key] >= 0));
+    if (hasName && hasPoints) {
       if (matched.popId < 0) matched.popId = labels.indexOf('id');
+      if (matched.name >= 0) matched.firstName = matched.lastName = -1;
       columns = matched;
       headerIndex = index;
       break;
@@ -74,8 +85,10 @@ export function readPlayers(buffer, extension) {
       const cell = column < 0 ? undefined : sheet[XLSX.utils.encode_cell({ r: sheetRow, c: start.c + column })];
       return cellText((formatted ? cell?.w : undefined) ?? cell?.v);
     };
-    const player = { name: value('name', true), popId: value('popId', true), category: value('category', true) };
-    if (/^(?:\*|nota:)/i.test(player.name) && !player.popId && statFields.every((key) => !value(key))) continue;
+    const name = value('name', true) || [value('firstName', true), value('lastName', true)].filter(Boolean).join(' ');
+    const player = { name, popId: value('popId', true), category: value('category', true) };
+    const decklist = normalizeDecklist(value('decklist'));
+    if (/^(?:\*|nota:)/i.test(player.name) && !player.popId && !decklist && statFields.every((key) => !value(key))) continue;
     const rowNumber = sheetRow + 1;
     if (!player.name || player.name.length > 120 || player.popId.length > 40 || player.category.length > 60) {
       throw new Error('Revisa el nombre, POP ID y categoría de la fila ' + rowNumber + '.');
@@ -87,6 +100,9 @@ export function readPlayers(buffer, extension) {
       }
       player[key] = Number(raw);
     }
+    if (columns.points < 0) player.points = player.wins * 3 + player.ties;
+    if (player.points > 1_000_000) throw new Error('Los puntos calculados superan 1.000.000 (fila ' + rowNumber + ').');
+    if (decklist) player.decklist = decklist;
     players.push(player);
   }
   if (!players.length) throw new Error('La hoja no contiene jugadores.');
@@ -94,14 +110,12 @@ export function readPlayers(buffer, extension) {
   return players;
 }
 
-export function mergePlayers(existing, incoming, accumulate) {
-  const players = existing.map((player) => ({ ...player }));
-  const seen = new Set();
+function playerIndex(players) {
   const byPopId = new Map();
   const byName = new Map();
   const byCollapsedName = new Map();
   const indexName = (map, key, player) => map.set(key, map.has(key) ? null : player);
-  const index = (player) => {
+  const add = (player) => {
     if (player.popId) byPopId.set(player.popId, player);
     else {
       const key = playerNameKey(player.name);
@@ -109,13 +123,21 @@ export function mergePlayers(existing, incoming, accumulate) {
       indexName(byCollapsedName, collapseSpaces(key), player);
     }
   };
-  const matchName = (name) => {
+  const find = ({ popId, name }) => {
+    if (popId) return byPopId.get(popId);
     const key = playerNameKey(name);
     return byName.has(key) ? byName.get(key) : byCollapsedName.get(collapseSpaces(key));
   };
-  players.forEach(index);
+  players.forEach(add);
+  return { add, find };
+}
+
+export function mergePlayers(existing, incoming, accumulate) {
+  const players = existing.map((player) => ({ ...player }));
+  const seen = new Set();
+  const { add, find } = playerIndex(players);
   for (const row of incoming) {
-    const match = row.popId ? byPopId.get(row.popId) : matchName(row.name);
+    const match = find(row);
     if (match === null) throw new Error('Hay más de un jugador llamado ' + row.name + '. Incluye el POP ID.');
     if (match && (!accumulate || seen.has(match))) {
       throw new Error('Hay un jugador repetido en el archivo: ' + row.name + '.');
@@ -123,16 +145,30 @@ export function mergePlayers(existing, incoming, accumulate) {
     if (!match) {
       const added = { ...row };
       players.push(added);
-      index(added);
+      add(added);
       seen.add(added);
     } else {
       match.name = row.name;
       if (row.category) match.category = row.category;
+      if (row.decklist) match.decklist = row.decklist;
       for (const key of statFields) match[key] += row[key];
       seen.add(match);
     }
   }
   return players;
+}
+
+export function resultId(player) {
+  const key = player.popId ? 'id:' + player.popId : 'name:' + playerNameKey(player.name);
+  return createHash('sha256').update(key).digest('hex');
+}
+
+export function replacePlayers(existing, incoming) {
+  const { find } = playerIndex(existing);
+  return mergePlayers([], incoming, false).map((player) => {
+    const decklist = player.decklist || find(player)?.decklist;
+    return decklist ? { ...player, decklist } : player;
+  });
 }
 
 export function standings(players) {
@@ -155,7 +191,7 @@ export function template() {
 
 export function storeTemplate() {
   const sheet = XLSX.utils.aoa_to_sheet([
-    ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates'],
+    ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates', 'Decklist'],
     ['Ana Ejemplo', '0001234', 7, 2, 0, 1],
     ['Luis Ejemplo', '0005678', 3, 1, 1, 0]
   ]);
