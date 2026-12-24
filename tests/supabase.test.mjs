@@ -28,8 +28,9 @@ async function mockPostgrest(t, { concurrentWrites = false } = {}) {
     const url = new URL(req.url, 'http://localhost');
     if (req.headers.apikey !== key) return send(403, {});
     if (mock.missing) return send(404, { code: 'PGRST202', message: 'provider details' });
-    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users', '/rest/v1/tournaments'].includes(url.pathname)) {
+    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users', '/rest/v1/tournaments', '/rest/v1/standings'].includes(url.pathname)) {
       if (url.pathname === '/rest/v1/tournaments') assert.equal(url.searchParams.get('select'), 'season,archived');
+      if (url.pathname === '/rest/v1/standings') assert.equal(url.searchParams.get('select'), 'decklist');
       return send(200, null);
     }
     if (req.method === 'GET' && url.pathname === '/rest/v1/audit_logs') {
@@ -105,7 +106,7 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.ok(token);
   const file = new FormData();
   file.set('mode', 'replace');
-  file.set('file', new Blob(['Jugador,Puntos,POP ID\nJugadora de prueba,42,000123\n']), 'resultados.csv');
+  file.set('file', new Blob(['Jugador,Puntos,POP ID,Decklist\nJugadora de prueba,42,000123,4 Pikachu\n']), 'resultados.csv');
   const upload = await request(writer, '/admin/tournaments/pokecenter-1/import', 'POST', file, token);
   assert.equal(upload.status, 201);
   const entry = await upload.json();
@@ -127,6 +128,15 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.equal(view.status, 200);
   const [tournament] = (await view.json()).tournaments;
   assert.equal(tournament.players[0].points, 42);
+  assert.equal(Object.hasOwn(tournament.players[0], 'decklist'), false);
+  const readerLogin = await request(reader, '/login', 'POST', {
+    email: 'admin@pokecenter.com', password: 'Tienda123!'
+  });
+  assert.equal(readerLogin.status, 200);
+  const readerToken = readerLogin.headers.get('set-cookie')?.match(/^poketabla_session=([^;]+)/)?.[1];
+  const results = await request(reader, '/admin/tournaments/pokecenter-1/results', 'GET', undefined, readerToken);
+  assert.equal(results.status, 200);
+  assert.equal((await results.json())[0].decklist, '4 Pikachu');
   assert.equal(tournament.season, 'Copa de verano');
   assert.equal(tournament.archived, true);
   assert.equal((await request(reader, '/stores/pokecenter/standings', 'POST', { code: 'PIKA2026' })).status, 403);
@@ -135,7 +145,8 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   const ownerToken = owner.headers.get('set-cookie')?.match(/^poketabla_session=([^;]+)/)?.[1];
   const audit = await request(reader, '/superadmin/audit-logs', 'GET', undefined, ownerToken);
   assert.equal(audit.status, 200);
-  assert.deepEqual((await audit.json()).map(({ action }) => action), ['auth.login', 'tournament.archive', 'standings.upload', 'auth.login']);
+  assert.deepEqual((await audit.json()).map(({ action }) => action),
+    ['auth.login', 'auth.login', 'tournament.archive', 'standings.upload', 'auth.login']);
   assert.equal(mock.inserts, 1);
 });
 

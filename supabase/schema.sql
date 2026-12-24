@@ -94,6 +94,7 @@ create table if not exists public.poketabla_meta (
 
 create index if not exists poketabla_users_store_idx on public.users (store_id);
 create index if not exists poketabla_tournaments_store_idx on public.tournaments (store_id);
+alter table public.standings add column if not exists decklist text not null default '';
 create index if not exists poketabla_standings_tournament_idx on public.standings (tournament_id, position);
 create index if not exists poketabla_uploads_store_idx on public.uploads (store_id, created_at desc);
 create index if not exists poketabla_uploads_tournament_idx on public.uploads (tournament_id, store_id);
@@ -162,7 +163,7 @@ returns jsonb language sql stable set search_path = '' as $$
       from public.tournaments t
       left join (
         select tournament_id, jsonb_agg(jsonb_build_object(
-          'name', player_name, 'popId', pop_id, 'category', category, 'wins', wins,
+          'name', player_name, 'popId', pop_id, 'category', category, 'decklist', decklist, 'wins', wins,
           'ties', ties, 'losses', losses, 'points', points
         ) order by sort_order) as players
         from public.standings group by tournament_id
@@ -238,6 +239,7 @@ begin
   with players as (
     select (t->>'id') || ':' || ord as id, t->>'id' as tournament_id, p->>'name' as player_name,
       coalesce(p->>'popId', '') as pop_id, coalesce(p->>'category', '') as category,
+      coalesce(p->>'decklist', '') as decklist,
       (p->>'wins')::bigint as wins, (p->>'ties')::bigint as ties, (p->>'losses')::bigint as losses,
       (p->>'points')::bigint as points, ord
     from jsonb_array_elements(p_state->'tournaments') as tournaments(t)
@@ -245,15 +247,16 @@ begin
   ), removed as (
     delete from public.standings s where not exists (select from players where players.id = s.id)
   )
-  insert into public.standings as target (id, tournament_id, player_name, pop_id, category, wins, ties, losses, points, position, sort_order)
-    select id, tournament_id, player_name, pop_id, category, wins, ties, losses, points,
+  insert into public.standings as target (id, tournament_id, player_name, pop_id, category, decklist, wins, ties, losses, points, position, sort_order)
+    select id, tournament_id, player_name, pop_id, category, decklist, wins, ties, losses, points,
       row_number() over (partition by tournament_id order by points desc, wins desc, player_name collate public.poketabla_es, ord), ord
     from players
   on conflict (id) do update set player_name = excluded.player_name, pop_id = excluded.pop_id, category = excluded.category,
-    wins = excluded.wins, ties = excluded.ties, losses = excluded.losses, points = excluded.points, position = excluded.position
-  where (target.player_name, target.pop_id, target.category, target.wins, target.ties, target.losses, target.points, target.position)
-    is distinct from (excluded.player_name, excluded.pop_id, excluded.category, excluded.wins, excluded.ties, excluded.losses,
-      excluded.points, excluded.position);
+    decklist = excluded.decklist, wins = excluded.wins, ties = excluded.ties, losses = excluded.losses,
+    points = excluded.points, position = excluded.position
+  where (target.player_name, target.pop_id, target.category, target.decklist, target.wins, target.ties, target.losses, target.points, target.position)
+    is distinct from (excluded.player_name, excluded.pop_id, excluded.category, excluded.decklist, excluded.wins, excluded.ties,
+      excluded.losses, excluded.points, excluded.position);
 
   insert into public.uploads as target (id, tournament_id, store_id, file_name, file_hash, mode, row_count, created_at, sort_order)
     select u->>'id', u->>'tournamentId', u->>'storeId', u->>'filename', u->>'fileHash', u->>'mode', (u->>'rows')::integer,

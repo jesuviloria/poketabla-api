@@ -1,4 +1,4 @@
-import { standings } from './spreadsheet.mjs';
+import { resultId, standings } from './spreadsheet.mjs';
 
 export const tournamentInfo = ({ id, name, active, players, season = '', archived = false }) => ({
   id, name, active, season, archived, playerCount: players.length
@@ -14,8 +14,13 @@ export const directoryStore = (data, { id, name, city, country, countryCode, sta
   id, name, city, country, countryCode, state, stateCode, place, cardImage,
   tournamentCount: listTournaments(data, id).filter((t) => t.active).length
 });
+export const auditResults = (players) => standings(players).map((player) => ({
+  ...player, id: resultId(player), decklist: player.decklist ?? ''
+}));
+
 export const viewStore = (data, store, includeInactive) => ({
   store: directoryStore(data, store),
   tournaments: listTournaments(data, store.id).filter((t) => includeInactive || t.active)
-    .map((t) => ({ ...tournamentInfo(t), players: standings(t.players) }))
+    .map((t) => ({ ...tournamentInfo(t), players: includeInactive ? auditResults(t.players) :
+      standings(t.players).map(({ decklist, ...player }) => player) }))
 });

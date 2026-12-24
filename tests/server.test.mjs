@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import sharp from 'sharp';
 import XLSX from 'xlsx';
 import { createApp } from '../src/app.mjs';
-import { mergePlayers, readPlayers } from '../src/domain/spreadsheet.mjs';
+import { mergePlayers, readPlayers, resultId } from '../src/domain/spreadsheet.mjs';
 import { openStateRepository } from '../src/repositories/state.repository.mjs';
 import { createLocationService } from '../src/services/csc.mjs';
 
@@ -316,7 +316,7 @@ test('La plantilla general de la tienda se descarga sin elegir torneo y se puede
   const book = XLSX.read(buffer, { cellNF: true, sheetStubs: true });
   const sheet = book.Sheets.Resultados;
   const [headers] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-  assert.deepEqual(headers, ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates']);
+  assert.deepEqual(headers, ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates', 'Decklist']);
   for (let row = 2; row <= 200; row++) {
     const cell = sheet['B' + row];
     assert.equal(cell?.z, '@', 'Formato de texto en B' + row);
@@ -537,7 +537,11 @@ test('El superadministrador crea tiendas y cuentas, y ve tablas sin código para
   assert.equal((await request(supportUrl, 'GET', undefined, storeToken)).status, 403);
   const support = await request(supportUrl, 'GET', undefined, ownerToken);
   assert.equal(support.status, 200);
-  assert.deepEqual(await support.json(), await scores());
+  const supportView = await support.json();
+  assert.ok(supportView.tournaments.every(({ players }) => players.every(({ id, decklist }) => id && decklist === '')));
+  assert.deepEqual({ ...supportView, tournaments: supportView.tournaments.map(({ players, ...tournament }) => ({
+    ...tournament, players: players.map(({ id, decklist, ...player }) => player)
+  })) }, await scores());
   const storeDetails = { name: 'Tienda de prueba', city: 'Pereira', active: true };
   for (const field of ['name', 'city']) {
     const invalid = await request('/superadmin/stores', 'PUT', { ...storeDetails, [field]: '   ' }, ownerToken);
@@ -789,10 +793,12 @@ test('Excel conserva el formato de los campos de texto pero usa el valor real de
   ], 'xlsx', tourId, 'C2:G3');
   assert.equal(formatted.status, 201);
   assert.deepEqual(await importedPlayers(),
-    [{ name: 'Jugador 03', popId: '0012345', category: 'Div-01', wins: 4, ties: 0, losses: 0, points: 12, position: 1 }]);
+    [{ name: 'Jugador 03', popId: '0012345', category: 'Div-01', wins: 4, ties: 0, losses: 0, points: 12, position: 1,
+      id: resultId({ popId: '0012345' }), decklist: '' }]);
   assert.equal((await fileImport('accumulate', [header, ['Jugador 03', '0012345', '', 1, 3]], 'csv')).status, 201);
   assert.deepEqual(await importedPlayers(),
-    [{ name: 'Jugador 03', popId: '0012345', category: 'Div-01', wins: 5, ties: 0, losses: 0, points: 15, position: 1 }]);
+    [{ name: 'Jugador 03', popId: '0012345', category: 'Div-01', wins: 5, ties: 0, losses: 0, points: 15, position: 1,
+      id: resultId({ popId: '0012345' }), decklist: '' }]);
 });
 
 test('Los jugadores con y sin POP ID no se fusionan, aunque compartan nombre', async () => {
@@ -876,6 +882,39 @@ test('Un administrador no puede leer ni modificar los datos de otra tienda', asy
   assert.equal(data.tournaments.length, 1);
   assert.equal(data.tournaments[0].name, 'Liga Kanto Estándar');
   assert.equal(data.tournaments[0].playerCount, 7);
+});
+
+test('La auditoría TOM conserva la decklist en JSON, permite editarla y no la publica', async () => {
+  const created = await request('/admin/stores/' + storeId + '/tournaments', 'PUT', { name: 'Auditoría TOM', active: true }, storeToken);
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const resultsPath = '/admin/tournaments/' + id + '/results';
+  const results = async (token) => {
+    const result = await request(resultsPath, 'GET', undefined, token);
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  assert.deepEqual(await results(storeToken), []);
+  const tdf = Buffer.from('<tournament><players><player userid="0042" decklist="4 Pikachu"><firstname>Eva</firstname></player></players>' +
+    '<rounds><round><matches><match outcome="5"><player1 userid="0042"/></match></matches></round></rounds></tournament>');
+  assert.equal((await uploadBuffer('replace', tdf, { format: 'tdf', targetId: id })).status, 201);
+  const [player] = await results(storeToken);
+  assert.deepEqual([player.popId, player.points, player.decklist], ['0042', 3, '4 Pikachu']);
+  const path = '/store/tournaments/' + id + '/results/' + player.id + '/decklist';
+  const other = await login('admin@ligakanto.com', 'Tienda123!', 'STORE_ADMIN');
+  assert.equal((await request(resultsPath, 'GET', undefined, other)).status, 403);
+  assert.equal((await request(path, 'PATCH', { decklist: '4 Mew' }, other)).status, 403);
+  assert.equal((await request(path, 'PATCH', { decklist: 'x'.repeat(10_001) }, storeToken)).status, 400);
+  assert.equal((await request('/store/tournaments/' + id + '/results/no-existe/decklist', 'PATCH', { decklist: '' }, storeToken)).status, 404);
+  assert.equal((await request(path, 'PATCH', { decklist: ' 4 Mew\n3 Rare Candy ' }, storeToken)).status, 200);
+  assert.equal((await fileImport('replace', [['Jugador', 'POP ID', 'Puntos'], ['Eva', '0042', 9]], 'xlsx', id)).status, 201);
+  assert.equal((await results(ownerToken))[0].decklist, '4 Mew\n3 Rare Candy');
+  const stored = JSON.parse(await readFile(dbPath, 'utf8'));
+  assert.equal(stored.tournaments.find((entry) => entry.id === id).players[0].decklist, '4 Mew\n3 Rare Candy');
+  const { code } = stored.stores.find((entry) => entry.id === storeId);
+  assert.equal(Object.hasOwn((await scores(code)).tournaments.find((entry) => entry.id === id).players[0], 'decklist'), false);
+  assert.equal((await request(path, 'PATCH', { decklist: '' }, storeToken)).status, 200);
+  assert.equal((await results(storeToken))[0].decklist, '');
 });
 
 test('Solo el superadministrador puede acceder a las operaciones de administración general', async () => {
