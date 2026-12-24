@@ -139,6 +139,48 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.equal(mock.inserts, 1);
 });
 
+test('El inicio de sesión sin usuarios devuelve 401 aunque no se hayan configurado las credenciales del propietario', async (t) => {
+  const mock = await mockPostgrest(t);
+  const options = { supabaseUrl: mock.url, supabaseKey: key, demo: true };
+  await createApp(options);
+  mock.tables.users = [];
+  const base = await listen(t, createServer(await createApp({ ...options, ownerEmail: '', ownerPassword: '' })));
+  const login = await request(base, '/login', 'POST', { email, password });
+  assert.equal(login.status, 401);
+  assert.equal(login.headers.get('set-cookie'), null);
+  assert.deepEqual(mock.tables.users, []);
+});
+
+test('Supabase restaura un solo superadministrador sin modificar las tiendas ni sus resultados', async (t) => {
+  const mock = await mockPostgrest(t, { concurrentWrites: true });
+  const options = { supabaseUrl: mock.url, supabaseKey: key, demo: true };
+  await createApp(options);
+  const previousOwner = mock.tables.users.find(({ role }) => role === 'SUPER_ADMIN');
+  mock.tables.users = mock.tables.users.filter(({ role }) => role !== 'SUPER_ADMIN');
+  const { users: previousUsers, ...previousData } = structuredClone(mock.tables);
+  const recovery = { ...options, demo: false, secret: 'local test secret for the recovery app', ownerEmail: email, ownerPassword: password };
+  await assert.rejects(openStateRepository({ ...recovery, ownerEmail: previousUsers[0].email }), /OWNER_EMAIL ya está registrado/);
+  const [app] = await Promise.all([createApp(recovery), createApp(recovery)]);
+  const { users, ...recoveredData } = mock.tables;
+  const [owner] = users.filter(({ role }) => role === 'SUPER_ADMIN');
+  assert.notEqual(owner.id, previousOwner.id);
+  assert.deepEqual(users, [...previousUsers, owner]);
+  assert.deepEqual(recoveredData, previousData);
+  assert.equal(mock.conflicts, 1);
+  const base = await listen(t, createServer(app));
+  const login = await request(base, '/login', 'POST', { email, password });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.role, 'SUPER_ADMIN');
+  const token = login.headers.get('set-cookie')?.match(/^poketabla_session=([^;]+)/)?.[1];
+  assert.ok(token);
+  const newPassword = 'Updated local test password';
+  const change = await request(base, '/change-password', 'POST', { currentPassword: password, newPassword }, token);
+  assert.equal(change.status, 200);
+  const restarted = await listen(t, createServer(await createApp(recovery)));
+  assert.equal((await request(restarted, '/login', 'POST', { email, password })).status, 401);
+  assert.equal((await request(restarted, '/login', 'POST', { email, password: newPassword })).status, 200);
+});
+
 test('Supabase reintenta conflictos sin perder cambios y no publica una mutación que falla', async (t) => {
   const mock = await mockPostgrest(t, { concurrentWrites: true });
   const options = { supabaseUrl: mock.url, supabaseKey: key, demo: false, ownerEmail: email, ownerPassword: password };

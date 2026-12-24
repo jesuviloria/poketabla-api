@@ -1,13 +1,17 @@
 import bcrypt from 'bcryptjs';
 
-export function seed(demo, email, password) {
-  if (!email || typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
+export function seedOwner(email, password, id = 'owner') {
+  if (!email?.trim() || typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
     throw new Error('Configure OWNER_EMAIL y OWNER_PASSWORD (8 caracteres como mínimo, 72 bytes como máximo).');
   }
-  const users = [{
-    id: 'owner', name: 'Administrador general', email: email.trim().toLowerCase(),
+  return {
+    id, name: 'Administrador general', email: email.trim().toLowerCase(),
     hash: bcrypt.hashSync(password, 12), role: 'SUPER_ADMIN', active: true, version: 0
-  }];
+  };
+}
+
+export function seed(demo, email, password) {
+  const users = [seedOwner(email, password)];
   const db = { users, stores: [], tournaments: [], uploads: [] };
   if (!demo) return db;
   const demos = [

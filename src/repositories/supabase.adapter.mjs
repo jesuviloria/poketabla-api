@@ -8,7 +8,7 @@ function storageError(error) {
   return new Error('No se pudo acceder al almacén de Supabase. Revisa la configuración del servidor y los permisos de la tabla.');
 }
 
-export async function openSupabaseDatabase(url, key, initialize) {
+export async function openSupabaseDatabase(url, key, initialize, restoreOwner) {
   let client;
   try {
     client = createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false } });
@@ -34,8 +34,13 @@ export async function openSupabaseDatabase(url, key, initialize) {
   if (usersError) throw storageError(usersError);
   const { error: tournamentsError } = await client.from('tournaments').select('season,archived', { head: true }).limit(1);
   if (tournamentsError) throw storageError(tournamentsError);
-  if (!(await load())) {
-    await write(initialize(), null);
+  const concurrentWriteError = () => Object.assign(
+    new Error('No se pudo guardar el cambio por actividad simultánea. Inténtalo de nuevo.'), { status: 503 });
+  for (let attempt = 0; ; attempt++) {
+    const row = await load();
+    if (row && !restoreOwner(row.state)) break;
+    if (attempt === 8) throw concurrentWriteError();
+    if (await write(row ? row.state : initialize(), row?.revision ?? null)) break;
   }
   const read = async () => {
     const row = await load();
@@ -58,7 +63,7 @@ export async function openSupabaseDatabase(url, key, initialize) {
         const result = fn(state);
         if (await write(state, revision)) return result;
       }
-      throw Object.assign(new Error('No se pudo guardar el cambio por actividad simultánea. Inténtalo de nuevo.'), { status: 503 });
+      throw concurrentWriteError();
     }
   };
 }

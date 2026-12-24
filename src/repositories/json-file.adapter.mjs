@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export function openJsonDatabase(path, initialize) {
+export function openJsonDatabase(path, initialize, restoreOwner) {
   const write = (data) => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path + '.tmp', JSON.stringify(data, null, 2), { mode: 0o600 });
@@ -10,6 +10,7 @@ export function openJsonDatabase(path, initialize) {
   let current;
   if (existsSync(path)) {
     current = JSON.parse(readFileSync(path, 'utf8'));
+    if (restoreOwner(current)) write(current);
   } else {
     current = initialize();
     write(current);
