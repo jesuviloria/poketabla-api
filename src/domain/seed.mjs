@@ -34,7 +34,7 @@ export function seed(demo, email, password) {
           popId: String(2084100 + storeIndex * 100 + (i + index) % names.length), category: i % 3 ? 'Máster' : 'Sénior',
           wins, ties, losses: 5 - wins - ties, points: wins * 3 + ties };
       });
-      db.tournaments.push({ id: id + '-' + (index + 1), storeId: id, name: title, active: true, players });
+      db.tournaments.push({ id: id + '-' + (index + 1), storeId: id, name: title, active: true, date: '', players });
     });
   });
   return db;
