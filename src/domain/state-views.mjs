@@ -1,6 +1,8 @@
 import { standings } from './spreadsheet.mjs';
 
-export const tournamentInfo = ({ id, name, active, players }) => ({ id, name, active, playerCount: players.length });
+export const tournamentInfo = ({ id, name, active, players, season = '', archived = false }) => ({
+  id, name, active, season, archived, playerCount: players.length
+});
 export const userInfo = ({ id, name, email, role, storeId, active, mustChangePassword, passwordResetRequestedAt }) => ({
   id, name, email, role, storeId, active, mustChangePassword: Boolean(mustChangePassword),
   passwordResetRequestedAt: passwordResetRequestedAt ?? null

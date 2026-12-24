@@ -140,11 +140,23 @@ export function standings(players) {
     .map((player, index) => ({ ...player, position: index + 1 }));
 }
 
-export function template() {
+function workbook(rows) {
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'Resultados');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+export function template() {
+  return workbook([
     ['Jugador', 'POP ID', 'Categoría', 'Victorias', 'Empates', 'Derrotas', 'Puntos'],
     ['Ana Ejemplo', '0001234', 'Máster', 2, 1, 0, 7]
-  ]), 'Resultados');
-  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+  ]);
+}
+
+export function storeTemplate() {
+  return workbook([
+    ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates'],
+    ['Ana Ejemplo', '0001234', 7, 2, 0, 1],
+    ['Luis Ejemplo', '0005678', 3, 1, 1, 0]
+  ]);
 }

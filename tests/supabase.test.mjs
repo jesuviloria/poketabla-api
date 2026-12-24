@@ -28,7 +28,8 @@ async function mockPostgrest(t, { concurrentWrites = false } = {}) {
     const url = new URL(req.url, 'http://localhost');
     if (req.headers.apikey !== key) return send(403, {});
     if (mock.missing) return send(404, { code: 'PGRST202', message: 'provider details' });
-    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users'].includes(url.pathname)) {
+    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users', '/rest/v1/tournaments'].includes(url.pathname)) {
+      if (url.pathname === '/rest/v1/tournaments') assert.equal(url.searchParams.get('select'), 'season,archived');
       return send(200, null);
     }
     if (req.method === 'GET' && url.pathname === '/rest/v1/audit_logs') {
@@ -114,19 +115,27 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.deepEqual(mock.tables.standings.filter(({ tournamentId }) => tournamentId === 'pokecenter-1').map(({ popId, points }) => ({
     popId, points
   })), [{ popId: '000123', points: 42 }]);
+  const archive = await request(writer, '/store/tournaments/pokecenter-1/archive', 'PATCH', { season: 'Copa de verano', archived: true }, token);
+  assert.equal(archive.status, 200);
+  const stored = mock.tables.tournaments.find(({ id }) => id === 'pokecenter-1');
+  assert.equal(stored.season, 'Copa de verano');
+  assert.equal(stored.archived, true);
   const result = await request(writer, '/admin/stores/pokecenter/code', 'POST', undefined, token);
   assert.equal(result.status, 200);
   const { code } = await result.json();
   const view = await request(reader, '/stores/pokecenter/standings', 'POST', { code });
   assert.equal(view.status, 200);
-  assert.equal((await view.json()).tournaments[0].players[0].points, 42);
+  const [tournament] = (await view.json()).tournaments;
+  assert.equal(tournament.players[0].points, 42);
+  assert.equal(tournament.season, 'Copa de verano');
+  assert.equal(tournament.archived, true);
   assert.equal((await request(reader, '/stores/pokecenter/standings', 'POST', { code: 'PIKA2026' })).status, 403);
   const owner = await request(reader, '/login', 'POST', { email: 'superadmin@poketabla.com', password: 'Admin123!' });
   assert.equal(owner.status, 200);
   const ownerToken = owner.headers.get('set-cookie')?.match(/^poketabla_session=([^;]+)/)?.[1];
   const audit = await request(reader, '/superadmin/audit-logs', 'GET', undefined, ownerToken);
   assert.equal(audit.status, 200);
-  assert.deepEqual((await audit.json()).map(({ action }) => action), ['auth.login', 'standings.upload', 'auth.login']);
+  assert.deepEqual((await audit.json()).map(({ action }) => action), ['auth.login', 'tournament.archive', 'standings.upload', 'auth.login']);
   assert.equal(mock.inserts, 1);
 });
 
