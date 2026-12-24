@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import XLSX from 'xlsx';
 import { createApp } from '../src/app.mjs';
 import { mergePlayers, readPlayers } from '../src/domain/spreadsheet.mjs';
+import { openStateRepository } from '../src/repositories/state.repository.mjs';
 import { createLocationService } from '../src/services/csc.mjs';
 
 let dir, server, base, dbPath;
@@ -43,6 +44,18 @@ function request(path, method = 'GET', body, token) {
   }
   return fetch(base + '/api' + path, { method, headers, body });
 }
+
+test('El almacén JSON conserva sus datos al restaurar el superadministrador', async () => {
+  const path = join(dir, 'owner-recovery.json');
+  const state = { users: [], stores: [{ id: 'store' }], tournaments: [{ id: 'tournament', storeId: 'store' }], uploads: [] };
+  await writeFile(path, JSON.stringify(state));
+  const config = { dbPath: path, ownerEmail: 'owner@example.test', ownerPassword: 'Local test password' };
+  const { users, ...data } = openStateRepository(config).read();
+  assert.deepEqual(data, { stores: state.stores, tournaments: state.tournaments, uploads: state.uploads });
+  assert.equal(users.length, 1);
+  assert.equal(users[0].role, 'SUPER_ADMIN');
+  assert.deepEqual(openStateRepository(config).read().users, users);
+});
 
 test('País, departamento y ciudad se pueden consultar sin clave de Country State City', async () => {
   const token = await login('superadmin@poketabla.com', 'Admin123!', 'SUPER_ADMIN');

@@ -11,6 +11,7 @@ import { sessionCookie, sessionCookieOptions } from '../middlewares/auth.middlew
 import { limit } from '../middlewares/request-limits.mjs';
 
 const sessionSeconds = 8 * 60 * 60;
+const fallbackLoginHash = '$2b$12$itMyDILYsy9omaLokzKAzehJLrWk1NszV2eHNtx4Dh8eW03RQ3HKa';
 const resetRequestMessage = 'Si el correo está registrado, se envió la solicitud al administrador general.';
 const resetEmailMessage = 'Si el correo está registrado, recibirás un enlace para restablecer tu contraseña.';
 
@@ -52,8 +53,8 @@ export function authRoutes(db, secret, auth, sendPasswordReset) {
     }
     const data = await db.read();
     const user = data.users.find((entry) => entry.email === email.trim().toLowerCase());
-    const valid = await bcrypt.compare(password, user?.hash ?? data.users[0].hash);
-    if (!user?.active || !valid) throw fail(401, 'Correo o contraseña incorrectos.');
+    const valid = await bcrypt.compare(password, user?.hash ?? fallbackLoginHash);
+    if (!user?.active || !user.hash || !valid) throw fail(401, 'Correo o contraseña incorrectos.');
     await db.update((draft) => {
       const actor = activeUser(draft, user.id, user.version);
       recordAudit(draft, req, actor, 'auth.login', 'user', actor.id);
