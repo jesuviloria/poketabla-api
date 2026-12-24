@@ -32,7 +32,7 @@ export async function openSupabaseDatabase(url, key, initialize, restoreOwner) {
   const { error: usersError } = await client.from('users')
     .select('must_change_password,password_reset_token_hash,password_reset_expires_at,password_reset_requested_at', { head: true }).limit(1);
   if (usersError) throw storageError(usersError);
-  const { error: tournamentsError } = await client.from('tournaments').select('season,archived', { head: true }).limit(1);
+  const { error: tournamentsError } = await client.from('tournaments').select('season,archived,tournament_date', { head: true }).limit(1);
   if (tournamentsError) throw storageError(tournamentsError);
   const { error: standingsError } = await client.from('standings').select('decklist', { head: true }).limit(1);
   if (standingsError) throw storageError(standingsError);

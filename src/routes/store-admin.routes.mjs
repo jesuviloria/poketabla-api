@@ -7,12 +7,12 @@ import { newCode } from '../domain/access-code.mjs';
 import { recordAudit } from '../domain/audit.mjs';
 import { normalizeDecklist } from '../domain/decklist.mjs';
 import { activeUser, authorizedTournament, scopedStore } from '../domain/permissions.mjs';
-import { mergePlayers, readPlayers, replacePlayers, resultId, storeTemplate, template } from '../domain/spreadsheet.mjs';
+import { mergePlayers, readTournamentImport, replacePlayers, resultId, storeTemplate, template } from '../domain/spreadsheet.mjs';
 import { auditResults, listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
 import { fail, required } from '../domain/validation.mjs';
 import { requireChangedPassword, storeScope, tournamentScope } from '../middlewares/auth.middleware.mjs';
 
-const upload = multer({ limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 3 } }).single('file');
+const upload = multer({ limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 4 } }).single('file');
 const maxImageBytes = 2 * 1024 * 1024;
 const uploadImage = multer({ limits: { fileSize: maxImageBytes + 1, files: 1, fields: 0 } }).single('file');
 
@@ -22,6 +22,17 @@ function tournamentSeason(value) {
     throw fail(400, 'Temporada: escribe como máximo 40 caracteres.');
   }
   return value.trim();
+}
+
+function isTournamentDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function tournamentDate(value) {
+  if (value === undefined || value === '' || isTournamentDate(value)) return value;
+  throw fail(400, 'Fecha del torneo: introduce una fecha válida en formato AAAA-MM-DD.');
 }
 
 function sendTemplate(res, buffer) {
@@ -134,13 +145,15 @@ export function storeAdminRoutes(db, auth) {
     const { id, active } = req.body ?? {};
     const name = required(req.body?.name, 'Nombre del torneo');
     const season = tournamentSeason(req.body?.season);
+    const date = tournamentDate(req.body?.date);
     if (typeof active !== 'boolean') throw fail(400, 'Selecciona el estado del torneo.');
     const result = await updateStore(req, (draft) => {
       const t = id ? draft.tournaments.find((item) => item.id === id && item.storeId === req.store.id)
-        : { id: randomUUID(), storeId: req.store.id, players: [], season: '', archived: false };
+        : { id: randomUUID(), storeId: req.store.id, players: [], season: '', archived: false, date: '' };
       if (!t) throw fail(404, 'No se encontró el torneo.');
       Object.assign(t, { name, active });
       if (season !== undefined) t.season = season;
+      if (date !== undefined) t.date = date;
       if (!id) draft.tournaments.push(t);
       return tournamentInfo(t);
     });
@@ -157,6 +170,7 @@ export function storeAdminRoutes(db, auth) {
     const { mode, forceDuplicate } = req.body ?? {};
     if (!['replace', 'accumulate'].includes(mode)) throw fail(400, 'Selecciona un modo de carga válido.');
     const season = tournamentSeason(req.body?.season);
+    const date = tournamentDate(req.body?.date);
     const extension = req.file ? extname(req.file.originalname).toLowerCase() : '';
     if (!req.file || !['.xlsx', '.xls', '.csv', '.tdf'].includes(extension)) {
       throw fail(400, 'Selecciona un archivo .xlsx, .xls, .csv o .tdf.');
@@ -173,17 +187,21 @@ export function storeAdminRoutes(db, auth) {
           { duplicateUpload: true, previousUpload }
         );
       }
-      let rows;
+      let imported;
       try {
-        rows = readPlayers(req.file.buffer, extension);
-        tournament.players = mode === 'replace' ? replacePlayers(tournament.players, rows)
-          : mergePlayers(tournament.players, rows, true);
+        imported = readTournamentImport(req.file.buffer, extension);
+        tournament.players = mode === 'replace' ? replacePlayers(tournament.players, imported.players)
+          : mergePlayers(tournament.players, imported.players, true);
       } catch (error) { throw fail(400, error.message); }
       if (season !== undefined) tournament.season = season;
+      const startDate = imported.metadata?.startDate;
+      if (date !== undefined) tournament.date = date;
+      else if (isTournamentDate(startDate)) tournament.date = startDate;
+      const rows = imported.players.length;
       const record = { id: randomUUID(), storeId: tournament.storeId, tournamentId: tournament.id,
-        filename: Buffer.from(req.file.originalname, 'latin1').toString('utf8'), fileHash, mode, rows: rows.length, at: new Date().toISOString() };
+        filename: Buffer.from(req.file.originalname, 'latin1').toString('utf8'), fileHash, mode, rows, at: new Date().toISOString() };
       draft.uploads.push(record);
-      recordAudit(draft, req, user, 'standings.upload', 'tournament', tournament.id, { storeId: tournament.storeId, mode, rows: rows.length });
+      recordAudit(draft, req, user, 'standings.upload', 'tournament', tournament.id, { storeId: tournament.storeId, mode, rows });
       return record;
     });
     res.status(201).json(entry);

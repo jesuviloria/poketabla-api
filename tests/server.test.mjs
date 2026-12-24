@@ -51,7 +51,7 @@ test('El almacén JSON conserva sus datos al restaurar el superadministrador', a
   await writeFile(path, JSON.stringify(state));
   const config = { dbPath: path, ownerEmail: 'owner@example.test', ownerPassword: 'Local test password' };
   const { users, ...data } = openStateRepository(config).read();
-  assert.deepEqual(data, { stores: state.stores, tournaments: state.tournaments, uploads: state.uploads });
+  assert.deepEqual(data, { stores: state.stores, tournaments: [{ ...state.tournaments[0], date: '' }], uploads: state.uploads });
   assert.equal(users.length, 1);
   assert.equal(users[0].role, 'SUPER_ADMIN');
   assert.deepEqual(openStateRepository(config).read().users, users);
@@ -248,11 +248,12 @@ function workbookBuffer(rows, format, range) {
   return XLSX.write(book, { type: 'buffer', bookType: format });
 }
 
-function uploadBuffer(mode, file, { format = 'xlsx', targetId = tourId, forceDuplicate, token = storeToken } = {}) {
+function uploadBuffer(mode, file, { format = 'xlsx', targetId = tourId, forceDuplicate, date, token = storeToken } = {}) {
   const form = new FormData();
   form.set('mode', mode);
   form.set('file', new Blob([file]), 'resultados.' + format);
   if (forceDuplicate !== undefined) form.set('forceDuplicate', forceDuplicate);
+  if (date !== undefined) form.set('date', date);
   return request('/admin/tournaments/' + targetId + '/import', 'POST', form, token);
 }
 
@@ -972,6 +973,50 @@ test('El historial administrativo persiste acciones sin secretos y solo es visib
   assert.doesNotMatch(JSON.stringify(records), /Admin123!|OtraClave2026!|NuevaClave!|base64,/);
 });
 
+test('La fecha del torneo se guarda al crear, editar e importar y se muestra en ambos paneles', async () => {
+  const admin = '/admin/stores/' + storeId;
+  const save = (fields) => request(admin + '/tournaments', 'PUT', { name: 'Copa con fecha', active: true, ...fields }, storeToken);
+  for (const date of [null, '2027-02-29', '2026-04-31', '0000-01-01', '7/11/2026']) {
+    assert.equal((await save({ date })).status, 400);
+  }
+  const created = await save({ date: '2028-02-29' });
+  assert.equal(created.status, 201);
+  const { id, date } = await created.json();
+  assert.equal(date, '2028-02-29');
+  assert.equal((await (await save({ id })).json()).date, date);
+  assert.equal((await (await save({ id, date: '2028-03-01' })).json()).date, '2028-03-01');
+
+  const csv = Buffer.from('Jugador,Puntos\nJugadora,3\n');
+  const tom = (date) => Buffer.from('<tournament>' +
+    (date === undefined ? '' : '<data><startdate>' + date + '</startdate></data>') +
+    '<players><player userid="001"><firstname>Ana</firstname><lastname>Ruiz</lastname></player></players>' +
+    '<pods><pod><rounds><round><matches><match outcome="5"><player userid="001"/></match></matches></round></rounds></pod></pods></tournament>');
+  const upload = (file, format, date) => uploadBuffer('replace', file, { format, targetId: id, date });
+  const { store: { code } } = await (await request(admin, 'GET', undefined, storeToken)).json();
+  const getDate = async () => (await scores(code)).tournaments.find((t) => t.id === id).date;
+  assert.equal((await upload(csv, 'csv', '2028-02-31')).status, 400);
+  assert.equal(await getDate(), '2028-03-01');
+  assert.equal((await upload(workbookBuffer([['Jugador', 'Puntos'], ['Jugadora', 3]], 'xlsx'), 'xlsx', '2028-03-01')).status, 201);
+  assert.equal(await getDate(), '2028-03-01');
+  assert.equal((await upload(csv, 'csv', '2028-03-02')).status, 201);
+  assert.equal(await getDate(), '2028-03-02');
+  assert.equal((await upload(tom('2028-03-03'), 'tdf')).status, 201);
+  assert.equal(await getDate(), '2028-03-03');
+  assert.equal((await upload(tom('2028-03-03'), 'tdf', '2028-03-04')).status, 201);
+  assert.equal((await upload(tom('2028-04-31'), 'tdf')).status, 201);
+  assert.equal((await upload(tom(), 'tdf')).status, 201);
+  assert.equal(await getDate(), '2028-03-04');
+
+  const panel = await request(admin, 'GET', undefined, storeToken);
+  assert.equal((await panel.json()).tournaments.find((t) => t.id === id).date, '2028-03-04');
+  const support = await request('/superadmin/stores/' + storeId + '/standings', 'GET', undefined, ownerToken);
+  assert.equal((await support.json()).tournaments.find((t) => t.id === id).date, '2028-03-04');
+  assert.equal(JSON.parse(await readFile(dbPath, 'utf8')).tournaments.find((t) => t.id === id).date, '2028-03-04');
+  assert.equal((await (await save({ id, date: '' })).json()).date, '');
+  assert.equal((await upload(tom('2028-03-03'), 'tdf', '')).status, 201);
+  assert.equal(await getDate(), '');
+});
+
 test('La tienda guarda la temporada y archiva y restaura sus torneos sin perder resultados', async () => {
   const admin = '/admin/stores/' + storeId;
   const body = { name: 'Torneo histórico', active: true };
@@ -1009,7 +1054,7 @@ test('La tienda guarda la temporada y archiva y restaura sus torneos sin perder 
   assert.equal((await request('/store/tournaments/no-existe/archive', 'PATCH', { archived: true }, storeToken)).status, 404);
   const archivedResult = await archive({ archived: true, season: ' Temporada final ' });
   assert.equal(archivedResult.status, 200);
-  assert.deepEqual(await archivedResult.json(), { ...body, id, season: 'Temporada final', archived: true, playerCount: 1 });
+  assert.deepEqual(await archivedResult.json(), { ...body, id, season: 'Temporada final', archived: true, date: '', playerCount: 1 });
   assert.equal((await getTournament()).archived, true);
   const code = JSON.parse(await readFile(dbPath, 'utf8')).stores.find((store) => store.id === storeId).code;
   const historical = (await scores(code)).tournaments.find((t) => t.id === id);
