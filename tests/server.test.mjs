@@ -295,13 +295,22 @@ test('La plantilla general de la tienda se descarga sin elegir torneo y se puede
   assert.equal(res.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   assert.equal(res.headers.get('content-disposition'), 'attachment; filename="plantilla-poketabla.xlsx"');
   const buffer = Buffer.from(await res.arrayBuffer());
-  const book = XLSX.read(buffer);
-  const [headers] = XLSX.utils.sheet_to_json(book.Sheets.Resultados, { header: 1 });
+  const book = XLSX.read(buffer, { cellNF: true, sheetStubs: true });
+  const sheet = book.Sheets.Resultados;
+  const [headers] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
   assert.deepEqual(headers, ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates']);
+  for (let row = 2; row <= 200; row++) {
+    const cell = sheet['B' + row];
+    assert.equal(cell?.z, '@', 'Formato de texto en B' + row);
+    assert.equal(cell.t, row < 4 ? 's' : 'z');
+  }
   assert.deepEqual(readPlayers(buffer, '.xlsx'), [
     { name: 'Ana Ejemplo', popId: '0001234', category: '', points: 7, wins: 2, losses: 0, ties: 1 },
     { name: 'Luis Ejemplo', popId: '0005678', category: '', points: 3, wins: 1, losses: 1, ties: 0 }
   ]);
+  XLSX.utils.sheet_add_aoa(sheet, [['Jugador nuevo', '0042', 8]], { origin: 'A4' });
+  const edited = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+  assert.equal(readPlayers(edited, '.xlsx').at(-1).popId, '0042');
 });
 
 test('El administrador publica y restablece la imagen de su tienda, sin modificar otras tiendas', async () => {
