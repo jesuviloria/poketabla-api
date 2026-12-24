@@ -6,14 +6,54 @@ import sharp from 'sharp';
 import { newCode } from '../domain/access-code.mjs';
 import { recordAudit } from '../domain/audit.mjs';
 import { activeUser, authorizedTournament, scopedStore } from '../domain/permissions.mjs';
-import { mergePlayers, readPlayers, template } from '../domain/spreadsheet.mjs';
+import { mergePlayers, readPlayers, storeTemplate, template } from '../domain/spreadsheet.mjs';
 import { listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
 import { fail, required } from '../domain/validation.mjs';
 import { requireChangedPassword, storeScope, tournamentScope } from '../middlewares/auth.middleware.mjs';
 
-const upload = multer({ limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 2 } }).single('file');
+const upload = multer({ limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 3 } }).single('file');
 const maxImageBytes = 2 * 1024 * 1024;
 const uploadImage = multer({ limits: { fileSize: maxImageBytes + 1, files: 1, fields: 0 } }).single('file');
+
+function tournamentSeason(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length > 40) {
+    throw fail(400, 'Temporada: escribe como máximo 40 caracteres.');
+  }
+  return value.trim();
+}
+
+function sendTemplate(res, buffer) {
+  res.set('Content-Disposition', 'attachment; filename="plantilla-poketabla.xlsx"')
+    .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buffer);
+}
+
+export function storeToolsRoutes(db, auth) {
+  const router = Router();
+  router.use(auth, requireChangedPassword, (req, _res, next) => {
+    if (req.user.role !== 'STORE_ADMIN') throw fail(403, 'Solo el administrador de la tienda puede realizar esta acción.');
+    req.store = scopedStore(req.snapshot, req.user, req.user.storeId);
+    next();
+  });
+  router.get('/template', (_req, res) => sendTemplate(res, storeTemplate()));
+  router.patch('/tournaments/:id/archive', tournamentScope, async (req, res) => {
+    const { archived } = req.body ?? {};
+    if (typeof archived !== 'boolean') throw fail(400, 'Indica si el torneo se debe archivar.');
+    const season = tournamentSeason(req.body?.season);
+    const result = await db.update((draft) => {
+      const user = activeUser(draft, req.user.id, req.user.version);
+      const tournament = authorizedTournament(draft, req.params.id, user);
+      if (tournament.storeId !== req.store.id) throw fail(403, 'No tienes permiso para administrar este torneo.');
+      tournament.archived = archived;
+      if (season !== undefined) tournament.season = season;
+      recordAudit(draft, req, user, archived ? 'tournament.archive' : 'tournament.unarchive', 'tournament', tournament.id,
+        { storeId: req.store.id });
+      return tournamentInfo(tournament);
+    });
+    res.json(result);
+  });
+  return router;
+}
 
 async function cardImageData(buffer) {
   if (!buffer || buffer.length > maxImageBytes) throw fail(400, 'Selecciona una imagen PNG, JPG o WebP de hasta 2 MB.');
@@ -74,24 +114,26 @@ export function storeAdminRoutes(db, auth) {
   router.put('/stores/:id/tournaments', storeScope, async (req, res) => {
     const { id, active } = req.body ?? {};
     const name = required(req.body?.name, 'Nombre del torneo');
+    const season = tournamentSeason(req.body?.season);
     if (typeof active !== 'boolean') throw fail(400, 'Selecciona el estado del torneo.');
     const result = await updateStore(req, (draft) => {
       const t = id ? draft.tournaments.find((item) => item.id === id && item.storeId === req.store.id)
-        : { id: randomUUID(), storeId: req.store.id, players: [] };
+        : { id: randomUUID(), storeId: req.store.id, players: [], season: '', archived: false };
       if (!t) throw fail(404, 'No se encontró el torneo.');
       Object.assign(t, { name, active });
+      if (season !== undefined) t.season = season;
       if (!id) draft.tournaments.push(t);
       return tournamentInfo(t);
     });
     res.status(id ? 200 : 201).json(result);
   });
   router.get('/tournaments/:id/template', tournamentScope, (_req, res) => {
-    res.attachment('plantilla-poketabla.xlsx')
-      .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(template());
+    sendTemplate(res, template());
   });
   router.post('/tournaments/:id/import', tournamentScope, upload, async (req, res) => {
     const { mode, forceDuplicate } = req.body ?? {};
     if (!['replace', 'accumulate'].includes(mode)) throw fail(400, 'Selecciona un modo de carga válido.');
+    const season = tournamentSeason(req.body?.season);
     const extension = req.file ? extname(req.file.originalname).toLowerCase() : '';
     if (!req.file || !['.xlsx', '.xls', '.csv'].includes(extension)) {
       throw fail(400, 'Selecciona un archivo .xlsx, .xls o .csv.');
@@ -113,6 +155,7 @@ export function storeAdminRoutes(db, auth) {
         rows = readPlayers(req.file.buffer, extension);
         tournament.players = mergePlayers(mode === 'replace' ? [] : tournament.players, rows, mode === 'accumulate');
       } catch (error) { throw fail(400, error.message); }
+      if (season !== undefined) tournament.season = season;
       const record = { id: randomUUID(), storeId: tournament.storeId, tournamentId: tournament.id,
         filename: Buffer.from(req.file.originalname, 'latin1').toString('utf8'), fileHash, mode, rows: rows.length, at: new Date().toISOString() };
       draft.uploads.push(record);

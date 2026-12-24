@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import sharp from 'sharp';
 import XLSX from 'xlsx';
 import { createApp } from '../src/app.mjs';
-import { mergePlayers } from '../src/domain/spreadsheet.mjs';
+import { mergePlayers, readPlayers } from '../src/domain/spreadsheet.mjs';
 import { createLocationService } from '../src/services/csc.mjs';
 
 let dir, server, base, dbPath;
@@ -286,6 +286,31 @@ test('El administrador de tienda descarga la plantilla y solo administra su tien
   const book = XLSX.read(Buffer.from(await res.arrayBuffer()));
   const [headers] = XLSX.utils.sheet_to_json(book.Sheets.Resultados, { header: 1 });
   assert.deepEqual(headers, ['Jugador', 'POP ID', 'Categoría', 'Victorias', 'Empates', 'Derrotas', 'Puntos']);
+});
+
+test('La plantilla general de la tienda se descarga sin elegir torneo y se puede importar', async () => {
+  assert.equal((await request('/store/template')).status, 401);
+  const res = await request('/store/template', 'GET', undefined, storeToken);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  assert.equal(res.headers.get('content-disposition'), 'attachment; filename="plantilla-poketabla.xlsx"');
+  const buffer = Buffer.from(await res.arrayBuffer());
+  const book = XLSX.read(buffer, { cellNF: true, sheetStubs: true });
+  const sheet = book.Sheets.Resultados;
+  const [headers] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+  assert.deepEqual(headers, ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates']);
+  for (let row = 2; row <= 200; row++) {
+    const cell = sheet['B' + row];
+    assert.equal(cell?.z, '@', 'Formato de texto en B' + row);
+    assert.equal(cell.t, row < 4 ? 's' : 'z');
+  }
+  assert.deepEqual(readPlayers(buffer, '.xlsx'), [
+    { name: 'Ana Ejemplo', popId: '0001234', category: '', points: 7, wins: 2, losses: 0, ties: 1 },
+    { name: 'Luis Ejemplo', popId: '0005678', category: '', points: 3, wins: 1, losses: 1, ties: 0 }
+  ]);
+  XLSX.utils.sheet_add_aoa(sheet, [['Jugador nuevo', '0042', 8]], { origin: 'A4' });
+  const edited = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+  assert.equal(readPlayers(edited, '.xlsx').at(-1).popId, '0042');
 });
 
 test('El administrador publica y restablece la imagen de su tienda, sin modificar otras tiendas', async () => {
@@ -887,4 +912,61 @@ test('El historial administrativo persiste acciones sin secretos y solo es visib
   assert.equal(log.targetType, 'user');
   assert.ok(log.id && log.targetId && log.actorUserId);
   assert.doesNotMatch(JSON.stringify(records), /Admin123!|OtraClave2026!|NuevaClave!|base64,/);
+});
+
+test('La tienda guarda la temporada y archiva y restaura sus torneos sin perder resultados', async () => {
+  const admin = '/admin/stores/' + storeId;
+  const body = { name: 'Torneo histórico', active: true };
+  const save = (changes) => request(admin + '/tournaments', 'PUT', { ...body, ...changes }, storeToken);
+  assert.equal((await save({ season: 'X'.repeat(41) })).status, 400);
+  const created = await save({});
+  assert.equal(created.status, 201);
+  const { id, season, archived } = await created.json();
+  assert.equal(season, '');
+  assert.equal(archived, false);
+  const updated = await save({ id, season: ' Primavera 2027 ' });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).season, 'Primavera 2027');
+  assert.equal((await (await save({ id })).json()).season, 'Primavera 2027');
+
+  const form = new FormData();
+  form.set('mode', 'replace');
+  form.set('forceDuplicate', 'false');
+  form.set('season', ' Verano 2027 ');
+  form.set('file', new Blob(['Jugador,Puntos\nJugador histórico,15\n']), 'resultados.csv');
+  assert.equal((await request('/admin/tournaments/' + id + '/import', 'POST', form, storeToken)).status, 201);
+  const getTournament = async () => {
+    const panel = await request(admin, 'GET', undefined, storeToken);
+    assert.equal(panel.status, 200);
+    return (await panel.json()).tournaments.find((t) => t.id === id);
+  };
+  assert.equal((await getTournament()).season, 'Verano 2027');
+
+  const path = '/store/tournaments/' + id + '/archive';
+  const archive = (changes, token = storeToken) => request(path, 'PATCH', changes, token);
+  assert.equal((await archive({ archived: 'true' })).status, 400);
+  assert.equal((await archive({ archived: true, season: null })).status, 400);
+  assert.equal((await archive({ archived: true }, ownerToken)).status, 403);
+  assert.equal((await request('/store/tournaments/ligakanto-1/archive', 'PATCH', { archived: true }, storeToken)).status, 403);
+  assert.equal((await request('/store/tournaments/no-existe/archive', 'PATCH', { archived: true }, storeToken)).status, 404);
+  const archivedResult = await archive({ archived: true, season: ' Temporada final ' });
+  assert.equal(archivedResult.status, 200);
+  assert.deepEqual(await archivedResult.json(), { ...body, id, season: 'Temporada final', archived: true, playerCount: 1 });
+  assert.equal((await getTournament()).archived, true);
+  const code = JSON.parse(await readFile(dbPath, 'utf8')).stores.find((store) => store.id === storeId).code;
+  const historical = (await scores(code)).tournaments.find((t) => t.id === id);
+  assert.equal(historical.season, 'Temporada final');
+  assert.equal(historical.archived, true);
+  assert.equal(historical.players[0].points, 15);
+
+  const restored = await archive({ archived: false });
+  assert.equal(restored.status, 200);
+  assert.equal((await restored.json()).season, 'Temporada final');
+  assert.equal((await scores(code)).tournaments.find((t) => t.id === id).archived, false);
+  assert.equal((await (await archive({ archived: false, season: '   ' })).json()).season, '');
+  const audit = await request('/superadmin/audit-logs', 'GET', undefined, ownerToken);
+  assert.equal(audit.status, 200);
+  const actions = (await audit.json()).filter(({ targetId }) => targetId === id).map(({ action }) => action);
+  assert.ok(actions.includes('tournament.archive'));
+  assert.ok(actions.includes('tournament.unarchive'));
 });

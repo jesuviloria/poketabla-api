@@ -140,11 +140,32 @@ export function standings(players) {
     .map((player, index) => ({ ...player, position: index + 1 }));
 }
 
-export function template() {
+function workbook(sheet) {
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+  XLSX.utils.book_append_sheet(book, sheet, 'Resultados');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+export function template() {
+  return workbook(XLSX.utils.aoa_to_sheet([
     ['Jugador', 'POP ID', 'Categoría', 'Victorias', 'Empates', 'Derrotas', 'Puntos'],
     ['Ana Ejemplo', '0001234', 'Máster', 2, 1, 0, 7]
-  ]), 'Resultados');
-  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+  ]));
+}
+
+export function storeTemplate() {
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Jugador', 'ID Jugador', 'Puntos', 'Victorias', 'Derrotas', 'Empates'],
+    ['Ana Ejemplo', '0001234', 7, 2, 0, 1],
+    ['Luis Ejemplo', '0005678', 3, 1, 1, 0]
+  ]);
+  const lastRow = 200;
+  for (let row = 2; row <= lastRow; row++) {
+    const cell = sheet['B' + row] ??= { t: 'z' };
+    cell.z = '@';
+  }
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  range.e.r = lastRow - 1;
+  sheet['!ref'] = XLSX.utils.encode_range(range);
+  return workbook(sheet);
 }
