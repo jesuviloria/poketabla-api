@@ -46,6 +46,7 @@ create table if not exists public.tournaments (
   name text not null,
   format text,
   season text not null default '',
+  tournament_date text not null default '',
   archived boolean not null default false,
   active boolean not null,
   created_at timestamptz not null default now(),
@@ -55,6 +56,7 @@ create table if not exists public.tournaments (
 );
 
 alter table public.tournaments add column if not exists season text not null default '';
+alter table public.tournaments add column if not exists tournament_date text not null default '';
 alter table public.tournaments add column if not exists archived boolean not null default false;
 update public.tournaments set season = '' where season is null;
 alter table public.tournaments alter column season set default '', alter column season set not null;
@@ -158,7 +160,7 @@ returns jsonb language sql stable set search_path = '' as $$
       )) order by u.sort_order) from public.users u), '[]'::jsonb),
       'tournaments', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'id', t.id, 'storeId', t.store_id, 'name', t.name, 'active', t.active, 'format', t.format, 'season', t.season,
-        'archived', t.archived, 'players', coalesce(p.players, '[]'::jsonb)
+        'archived', t.archived, 'date', t.tournament_date, 'players', coalesce(p.players, '[]'::jsonb)
       )) order by t.sort_order)
       from public.tournaments t
       left join (
@@ -225,15 +227,15 @@ begin
       excluded.active, excluded.version, excluded.sort_order, excluded.must_change_password, excluded.password_reset_token_hash,
       excluded.password_reset_expires_at, excluded.password_reset_requested_at);
 
-  insert into public.tournaments as target (id, store_id, name, format, season, archived, active, sort_order)
-    select t->>'id', t->>'storeId', t->>'name', t->>'format', coalesce(t->>'season', ''),
+  insert into public.tournaments as target (id, store_id, name, format, season, tournament_date, archived, active, sort_order)
+    select t->>'id', t->>'storeId', t->>'name', t->>'format', coalesce(t->>'season', ''), coalesce(t->>'date', ''),
       coalesce((t->>'archived')::boolean, false), (t->>'active')::boolean, ord
     from jsonb_array_elements(p_state->'tournaments') with ordinality as entries(t, ord)
   on conflict (id) do update set store_id = excluded.store_id, name = excluded.name, format = excluded.format,
-    season = excluded.season, archived = excluded.archived, active = excluded.active,
+    season = excluded.season, tournament_date = excluded.tournament_date, archived = excluded.archived, active = excluded.active,
     sort_order = excluded.sort_order, updated_at = now()
-  where (target.store_id, target.name, target.format, target.season, target.archived, target.active, target.sort_order)
-    is distinct from (excluded.store_id, excluded.name, excluded.format, excluded.season, excluded.archived,
+  where (target.store_id, target.name, target.format, target.season, target.tournament_date, target.archived, target.active, target.sort_order)
+    is distinct from (excluded.store_id, excluded.name, excluded.format, excluded.season, excluded.tournament_date, excluded.archived,
       excluded.active, excluded.sort_order);
 
   with players as (

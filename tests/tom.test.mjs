@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import XLSX from 'xlsx';
-import { readPlayers, replacePlayers } from '../src/domain/spreadsheet.mjs';
+import { readPlayers, readTournamentImport, replacePlayers } from '../src/domain/spreadsheet.mjs';
 import { readTom } from '../src/domain/tom-parser.mjs';
 
 const players = `<players>
@@ -20,6 +20,7 @@ test('TOM lee jugadores, posiciones, metadatos y suma victorias, derrotas, empat
     '<standings><pod category="Masters" type="finished"><player id="002" place="1"/></pod></standings>');
   const result = readTom(buffer);
   assert.deepEqual(result.metadata, { name: 'Copa TOM', startDate: '2026-11-07' });
+  assert.deepEqual(readTournamentImport(buffer, '.tdf'), result);
   assert.deepEqual(result.standings, [{ popId: '002', category: 'Masters', place: 1 }]);
   assert.deepEqual(result.players, [
     { name: 'Ana Muñoz', popId: '001', category: '', wins: 1, losses: 1, ties: 1, points: 4, decklist: '4 Pikachu' },

@@ -29,7 +29,11 @@ const fields = {
 const statFields = ['wins', 'losses', 'ties', 'points'];
 
 export function readPlayers(buffer, extension) {
-  if (extension === '.tdf') return readTom(buffer).players;
+  return readTournamentImport(buffer, extension).players;
+}
+
+export function readTournamentImport(buffer, extension) {
+  if (extension === '.tdf') return readTom(buffer);
   let sheet, rows, range;
   try {
     const input = extension === '.csv' && !buffer.subarray(0, utf8Bom.length).equals(utf8Bom) && isUtf8(buffer)
@@ -107,7 +111,7 @@ export function readPlayers(buffer, extension) {
   }
   if (!players.length) throw new Error('La hoja no contiene jugadores.');
   mergePlayers([], players, false);
-  return players;
+  return { players };
 }
 
 function playerIndex(players) {
