@@ -110,14 +110,12 @@ export function readPlayers(buffer, extension) {
   return players;
 }
 
-export function mergePlayers(existing, incoming, accumulate) {
-  const players = existing.map((player) => ({ ...player }));
-  const seen = new Set();
+function playerIndex(players) {
   const byPopId = new Map();
   const byName = new Map();
   const byCollapsedName = new Map();
   const indexName = (map, key, player) => map.set(key, map.has(key) ? null : player);
-  const index = (player) => {
+  const add = (player) => {
     if (player.popId) byPopId.set(player.popId, player);
     else {
       const key = playerNameKey(player.name);
@@ -125,13 +123,21 @@ export function mergePlayers(existing, incoming, accumulate) {
       indexName(byCollapsedName, collapseSpaces(key), player);
     }
   };
-  const matchName = (name) => {
+  const find = ({ popId, name }) => {
+    if (popId) return byPopId.get(popId);
     const key = playerNameKey(name);
     return byName.has(key) ? byName.get(key) : byCollapsedName.get(collapseSpaces(key));
   };
-  players.forEach(index);
+  players.forEach(add);
+  return { add, find };
+}
+
+export function mergePlayers(existing, incoming, accumulate) {
+  const players = existing.map((player) => ({ ...player }));
+  const seen = new Set();
+  const { add, find } = playerIndex(players);
   for (const row of incoming) {
-    const match = row.popId ? byPopId.get(row.popId) : matchName(row.name);
+    const match = find(row);
     if (match === null) throw new Error('Hay más de un jugador llamado ' + row.name + '. Incluye el POP ID.');
     if (match && (!accumulate || seen.has(match))) {
       throw new Error('Hay un jugador repetido en el archivo: ' + row.name + '.');
@@ -139,7 +145,7 @@ export function mergePlayers(existing, incoming, accumulate) {
     if (!match) {
       const added = { ...row };
       players.push(added);
-      index(added);
+      add(added);
       seen.add(added);
     } else {
       match.name = row.name;
@@ -158,9 +164,9 @@ export function resultId(player) {
 }
 
 export function replacePlayers(existing, incoming) {
-  const previous = new Map(existing.filter((player) => player.decklist).map((player) => [resultId(player), player.decklist]));
+  const { find } = playerIndex(existing);
   return mergePlayers([], incoming, false).map((player) => {
-    const decklist = player.decklist || previous.get(resultId(player));
+    const decklist = player.decklist || find(player)?.decklist;
     return decklist ? { ...player, decklist } : player;
   });
 }

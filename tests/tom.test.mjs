@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import XLSX from 'xlsx';
-import { readPlayers } from '../src/domain/spreadsheet.mjs';
+import { readPlayers, replacePlayers } from '../src/domain/spreadsheet.mjs';
 import { readTom } from '../src/domain/tom-parser.mjs';
 
 const players = `<players>
@@ -36,6 +36,30 @@ test('TOM rechaza documentos incorrectos y archivos sin resultados', () => {
   assert.throws(() => readTom(tournament(players, rounds(match(1, '999')))), /jugadores no válidos/);
   assert.throws(() => readTom(Buffer.from('<tournament><players>')), /archivo TOM/);
   assert.throws(() => readTom(Buffer.from('<!DOCTYPE tournament><tournament/>')), /archivo TOM/);
+});
+
+test('TOM reconoce el jugador único con <player> para un bye', () => {
+  const rows = readTom(tournament(players, rounds('<match outcome="5"><player userid="003"/></match>'))).players;
+  assert.deepEqual(rows.map(({ wins, losses, points }) => [wins, losses, points]), [[0, 0, 0], [0, 0, 0], [1, 0, 3]]);
+});
+
+test('TOM registra las derrotas individuales y dobles sin asignar puntos', () => {
+  const rows = readTom(tournament(players, rounds(
+    '<match outcome="8"><player userid="001"/></match>', match(8, '002', ''), match(10, '001', '003')
+  ))).players;
+  assert.deepEqual(rows.map(({ wins, losses, ties, points }) => [wins, losses, ties, points]),
+    [[0, 2, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]]);
+  assert.throws(() => readTom(tournament(players, rounds(match(10, '001', '')))), /jugadores no válidos/);
+});
+
+test('Reemplazar conserva la decklist sin POP ID pese a espacios distintos, salvo coincidencias ambiguas', () => {
+  const player = { name: 'Ana   López', popId: '', decklist: '4 Pikachu' };
+  const incoming = [{ name: 'ana López', popId: '', points: 9 }];
+  assert.deepEqual(replacePlayers([player], incoming), [{ ...incoming[0], decklist: '4 Pikachu' }]);
+  assert.deepEqual(replacePlayers([{ ...player, popId: '001' }], incoming), incoming);
+  assert.deepEqual(replacePlayers([player, { ...player, name: 'Ana  López', decklist: '' }], incoming), incoming);
+  assert.deepEqual(replacePlayers([player], [{ ...incoming[0], decklist: '3 Mew' }]),
+    [{ ...incoming[0], decklist: '3 Mew' }]);
 });
 
 test('CSV TOM y Excel admiten los encabezados alternativos y conservan saltos de línea', () => {

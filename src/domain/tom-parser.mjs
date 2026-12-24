@@ -24,8 +24,12 @@ export function readTom(buffer) {
         decklist: attributes.decklist ?? '', first: '', last: '' };
     } else if (name === 'match' && parent?.name === 'matches' && stack.some((item) => item.name === 'round')) {
       match = { outcome: attributes.outcome, first: '', second: '' };
-    } else if (match && parent?.name === 'match' && (name === 'player1' || name === 'player2')) {
-      match[name === 'player1' ? 'first' : 'second'] = (attributes.userid ?? '').trim();
+    } else if (match && parent?.name === 'match') {
+      if (name === 'player1' || (name === 'player' && ['5', '8'].includes(match.outcome))) {
+        match.first = (attributes.userid ?? '').trim();
+      } else if (name === 'player2') {
+        match.second = (attributes.userid ?? '').trim();
+      }
     } else if (name === 'player' && parent?.name === 'pod' && parent.attributes.type === 'finished' &&
         stack.some((item) => item.name === 'standings')) {
       const id = (attributes.id ?? attributes.userid ?? '').trim();
@@ -81,17 +85,20 @@ export function readTom(buffer) {
   let completed = 0;
   for (const { outcome, first, second } of matches) {
     if (!outcome || outcome === '0') continue;
-    if (!['1', '2', '3', '5'].includes(outcome)) throw new Error('El archivo TOM contiene un resultado de partida no compatible.');
+    if (!['1', '2', '3', '5', '8', '10'].includes(outcome)) throw new Error('El archivo TOM contiene un resultado de partida no compatible.');
     const a = players.get(first);
     const b = players.get(second);
-    if (!a || (outcome !== '5' && (!b || a === b))) throw new Error('El archivo TOM contiene una partida con jugadores no válidos.');
+    const singlePlayer = outcome === '5' || outcome === '8';
+    if (!a || (!singlePlayer && (!b || a === b))) throw new Error('El archivo TOM contiene una partida con jugadores no válidos.');
     completed++;
     if (outcome === '1' || outcome === '5') a.wins++;
     else if (outcome === '3') a.ties++;
     else a.losses++;
-    if (outcome === '2') b.wins++;
-    else if (outcome === '3') b.ties++;
-    else if (outcome !== '5') b.losses++;
+    if (!singlePlayer) {
+      if (outcome === '2') b.wins++;
+      else if (outcome === '3') b.ties++;
+      else b.losses++;
+    }
   }
   if (!completed) throw new Error('El archivo TOM no contiene partidas con resultados.');
   for (const [id, row] of players) {
