@@ -1,5 +1,12 @@
 import { passwordResetEmailTemplate, welcomeEmailTemplate } from './email-templates.mjs';
 
+export class ResendError extends Error {
+  constructor(status) {
+    super('Resend no aceptó el correo.');
+    this.status = status;
+  }
+}
+
 export function createMailer({ resendApiKey, mailFrom, appUrl }) {
   if (!resendApiKey) return {};
   const base = URL.parse(appUrl);
@@ -18,7 +25,7 @@ export function createMailer({ resendApiKey, mailFrom, appUrl }) {
         subject, text, html
       })
     });
-    if (!response.ok) throw new Error('Resend no aceptó el correo.');
+    if (!response.ok) throw new ResendError(response.status);
   };
 
   return {

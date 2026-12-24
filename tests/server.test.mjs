@@ -308,6 +308,11 @@ test('La plantilla general de la tienda se descarga sin elegir torneo y se puede
   assert.equal(res.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   assert.equal(res.headers.get('content-disposition'), 'attachment; filename="plantilla-poketabla.xlsx"');
   const buffer = Buffer.from(await res.arrayBuffer());
+  const owner = await request('/store/template', 'GET', undefined,
+    await login('superadmin@poketabla.com', 'Admin123!', 'SUPER_ADMIN'));
+  assert.equal(owner.status, 200);
+  assert.equal(owner.headers.get('content-disposition'), res.headers.get('content-disposition'));
+  assert.deepEqual(readPlayers(Buffer.from(await owner.arrayBuffer()), '.xlsx'), readPlayers(buffer, '.xlsx'));
   const book = XLSX.read(buffer, { cellNF: true, sheetStubs: true });
   const sheet = book.Sheets.Resultados;
   const [headers] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
@@ -555,10 +560,11 @@ test('El superadministrador crea tiendas y cuentas, y ve tablas sin código para
   const user = await created.json();
   assert.equal(user.storeId, store.id);
   assert.equal(user.mustChangePassword, true);
+  assert.deepEqual(user.welcomeEmail, { sent: false, reason: 'El envío de correo no está configurado.' });
   assert.equal((await request('/superadmin/users', 'POST', account, ownerToken)).status, 409);
   const temporary = await login(account.email, account.password, 'STORE_ADMIN');
   assert.equal((await (await request('/me', 'GET', undefined, temporary)).json()).user.mustChangePassword, true);
-  for (const panel of ['/admin/stores/' + store.id, '/superadmin/dashboard']) {
+  for (const panel of ['/admin/stores/' + store.id, '/superadmin/dashboard', '/store/template']) {
     const blocked = await request(panel, 'GET', undefined, temporary);
     assert.equal(blocked.status, 403);
     assert.deepEqual(await blocked.json(), { error: 'Debes cambiar tu contraseña temporal antes de continuar.' });

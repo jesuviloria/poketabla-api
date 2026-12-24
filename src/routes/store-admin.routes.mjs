@@ -30,12 +30,13 @@ function sendTemplate(res, buffer) {
 
 export function storeToolsRoutes(db, auth) {
   const router = Router();
-  router.use(auth, requireChangedPassword, (req, _res, next) => {
+  router.use(auth, requireChangedPassword);
+  router.get('/template', (_req, res) => sendTemplate(res, storeTemplate()));
+  router.use((req, _res, next) => {
     if (req.user.role !== 'STORE_ADMIN') throw fail(403, 'Solo el administrador de la tienda puede realizar esta acción.');
     req.store = scopedStore(req.snapshot, req.user, req.user.storeId);
     next();
   });
-  router.get('/template', (_req, res) => sendTemplate(res, storeTemplate()));
   router.patch('/tournaments/:id/archive', tournamentScope, async (req, res) => {
     const { archived } = req.body ?? {};
     if (typeof archived !== 'boolean') throw fail(400, 'Indica si el torneo se debe archivar.');
