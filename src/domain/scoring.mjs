@@ -25,8 +25,19 @@ export function normalizeScoring(value) {
 
 export function applyScoringToPlayers(players, config = defaultScoring()) {
   if (config.mode !== 'placement') return players;
+  const hasRank = ({ rank }) => Number.isInteger(rank) && rank > 0;
+  const occupied = new Set(players.filter(hasRank).map(({ rank }) => rank));
+  const unranked = players.map((player, index) => ({ player, index })).filter(({ player }) => !hasRank(player))
+    .sort(({ player: a }, { player: b }) =>
+      b.points - a.points || b.wins - a.wins || b.ties - a.ties || a.name.localeCompare(b.name, 'es'));
+  const assigned = new Map();
+  let next = 1;
+  for (const { index } of unranked) {
+    while (occupied.has(next)) next++;
+    assigned.set(index, next++);
+  }
   return players.map((player, index) => {
-    const rank = player.rank ?? index + 1;
+    const rank = assigned.get(index) ?? player.rank;
     const tier = config.tiers.find(({ from, to }) => from <= rank && rank <= to);
     return { ...player, rank, points: tier?.points ?? config.participationPoints };
   });

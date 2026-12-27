@@ -105,20 +105,20 @@ export function readTournamentImport(buffer, extension) {
     if (record && !parts) throw new Error('Historial de resultados no válido (fila ' + rowNumber + ').');
     const recordStats = { wins: parts?.[1], losses: parts?.[3], ties: parts?.[4], points: parts?.[5] };
     for (const key of statFields) {
-      const raw = value(key) || (columns[key] < 0 ? recordStats[key] : '') || '';
+      const raw = value(key) || recordStats[key] || '';
       if ((raw && !/^\d+$/.test(raw)) || Number(raw) > 1_000_000) {
         throw new Error('Los puntos y resultados deben ser enteros entre 0 y 1.000.000 (fila ' + rowNumber + ').');
       }
       player[key] = Number(raw);
     }
-    if (columns.points < 0 && !parts?.[5]) player.points = player.wins * 3 + player.ties;
+    if (!parts?.[5] && (columns.points < 0 || (parts && !value('points')))) player.points = player.wins * 3 + player.ties;
     if (player.points > 1_000_000) throw new Error('Los puntos calculados superan 1.000.000 (fila ' + rowNumber + ').');
     if (columns.rank >= 0) {
       const rank = value('rank');
       if (rank && (!/^\d+$/.test(rank) || Number(rank) < 1 || Number(rank) > maxRows)) {
         throw new Error('Posición no válida (fila ' + rowNumber + ').');
       }
-      player.rank = rank ? Number(rank) : players.length + 1;
+      if (rank) player.rank = Number(rank);
     }
     if (decklist) player.decklist = decklist;
     players.push(player);

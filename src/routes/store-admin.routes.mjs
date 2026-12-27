@@ -8,7 +8,7 @@ import { recordAudit } from '../domain/audit.mjs';
 import { normalizeDecklist } from '../domain/decklist.mjs';
 import { activeUser, authorizedTournament, scopedStore } from '../domain/permissions.mjs';
 import { applyScoringToPlayers, defaultScoring, normalizeScoring } from '../domain/scoring.mjs';
-import { mergePlayers, readTournamentImport, replacePlayers, resultId, standings, storeTemplate, template } from '../domain/spreadsheet.mjs';
+import { mergePlayers, readTournamentImport, replacePlayers, resultId, storeTemplate, template } from '../domain/spreadsheet.mjs';
 import { auditResults, listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
 import { fail, required } from '../domain/validation.mjs';
 import { requireChangedPassword, storeScope, tournamentScope } from '../middlewares/auth.middleware.mjs';
@@ -209,13 +209,7 @@ export function storeAdminRoutes(db, auth) {
         let players = imported.players;
         if (scoringConfig?.mode === 'placement' && imported.standings) {
           const ranks = new Map(imported.standings.map(({ popId, place }) => [popId, place]));
-          const occupied = new Set(players.map(({ popId }) => ranks.get(popId)));
-          let next = 1;
-          players = standings(players).map(({ position, ...player }) => {
-            if (ranks.has(player.popId)) return { ...player, rank: ranks.get(player.popId) };
-            while (occupied.has(next)) next++;
-            return { ...player, rank: next++ };
-          });
+          players = players.map((player) => ({ ...player, rank: ranks.get(player.popId) }));
         }
         players = applyScoringToPlayers(players, scoringConfig);
         tournament.players = mode === 'replace' ? replacePlayers(tournament.players, players)
