@@ -51,7 +51,8 @@ test('El almacén JSON conserva sus datos al restaurar el superadministrador', a
   await writeFile(path, JSON.stringify(state));
   const config = { dbPath: path, ownerEmail: 'owner@example.test', ownerPassword: 'Local test password' };
   const { users, ...data } = openStateRepository(config).read();
-  assert.deepEqual(data, { stores: state.stores, tournaments: [{ ...state.tournaments[0], date: '' }], uploads: state.uploads });
+  assert.deepEqual(data, { stores: [{ id: 'store', scoringConfig: { mode: 'standard', tiers: [], participationPoints: 0 } }],
+    tournaments: [{ ...state.tournaments[0], date: '' }], uploads: state.uploads });
   assert.equal(users.length, 1);
   assert.equal(users[0].role, 'SUPER_ADMIN');
   assert.deepEqual(openStateRepository(config).read().users, users);
@@ -138,11 +139,12 @@ test('La ubicación se guarda al crear y editar y no se pierde con el endpoint a
   assert.equal((await updated.json()).place, 'Local 2');
   const legacy = await request('/superadmin/stores', 'PUT', { id, name: input.name, city: input.city, active: true }, token);
   assert.equal(legacy.status, 200);
-  for (const publicStore of [
+  for (const [index, publicStore] of [
     (await (await request('/stores')).json()).find((entry) => entry.id === id),
     (await (await request('/stores/' + id + '/standings', 'POST', { code })).json()).store
-  ]) {
-    assert.deepEqual(publicStore, { ...location, name: input.name, id, place: 'Local 2', cardImage: '', tournamentCount: 0 });
+  ].entries()) {
+    assert.deepEqual(publicStore, { ...location, name: input.name, id, place: 'Local 2', cardImage: '', tournamentCount: 0,
+      ...(index === 1 ? { scoringConfig: { mode: 'standard', tiers: [], participationPoints: 0 } } : {}) });
   }
   const clear = await request('/superadmin/stores/' + id, 'PUT', { ...input, place: '', active: false }, token);
   assert.equal(clear.status, 200);
@@ -1015,6 +1017,53 @@ test('La fecha del torneo se guarda al crear, editar e importar y se muestra en 
   assert.equal((await (await save({ id, date: '' })).json()).date, '');
   assert.equal((await upload(tom('2028-03-03'), 'tdf', '')).status, 201);
   assert.equal(await getDate(), '');
+});
+
+test('La regla de cada tienda usa la clasificación de Play! Pokémon por fecha sin sumar cargas repetidas', async () => {
+  const config = { mode: 'placement', tiers: [{ from: 1, to: 1, points: 5 }, { from: 2, to: 2, points: 4 },
+    { from: 3, to: 3, points: 3 }, { from: 4, to: 8, points: 2 }], participationPoints: 1 };
+  assert.equal((await request('/store/scoring', 'PUT', config, ownerToken)).status, 403);
+  assert.equal((await request('/store/scoring', 'PUT', { ...config, participationPoints: -1 }, storeToken)).status, 400);
+  const admin = '/admin/stores/' + storeId;
+  const baseline = await (await request(admin, 'GET', undefined, storeToken)).json();
+  const saved = await request('/store/scoring', 'PUT', config, storeToken);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), config);
+  const dates = [];
+  try {
+    for (const [index, format] of ['xlsx', 'csv'].entries()) {
+      const creation = await request(admin + '/tournaments', 'PUT', { name: 'Fecha ' + (index + 1),
+        active: true, date: '2028-07-0' + (index + 1), season: 'Liga' }, storeToken);
+      assert.equal(creation.status, 201);
+      const { id } = await creation.json();
+      dates.push(id);
+      const names = index ? ['Zoe', 'Ana', 'Jason', 'Luis', 'Lea', 'Ana M', 'Gus', 'Dani']
+        : ['Jason', 'Zoe', 'Ana', 'Luis', 'Lea', 'Ana M', 'Gus', 'Dani'];
+      const rows = [['Clasificación', 'Nombre', 'Historial de resultados', 'Puntos de partida'],
+        ...names.map((name, i) => [i + 1, name, i ? '2/1/0 (6)' : '2/0/1 (7)', i ? 6 : 7])];
+      const file = workbookBuffer(rows, format);
+      assert.equal((await uploadBuffer('replace', file, { format, targetId: id })).status, 201);
+      assert.equal((await uploadBuffer('accumulate', file, { format, targetId: id })).status, 400);
+    }
+    const view = await scores(baseline.store.code);
+    assert.deepEqual(view.store.scoringConfig, config);
+    const players = dates.map((id) => view.tournaments.find((t) => t.id === id).players);
+    assert.deepEqual(players[0].map(({ name, points }) => [name, points]),
+      [['Jason', 5], ['Zoe', 4], ['Ana', 3], ['Luis', 2], ['Lea', 2], ['Ana M', 2], ['Gus', 2], ['Dani', 2]]);
+    assert.deepEqual(players.map((rows) => rows.find((p) => p.name === 'Jason').points), [5, 3]);
+    const tdf = Buffer.from('<tournament><players><player userid="0042"><firstname>Eva</firstname></player>' +
+      '<player userid="0099"><firstname>Zoe</firstname></player></players>' +
+      '<rounds><round><matches><match outcome="1"><player1 userid="0042"/><player2 userid="0099"/></match>' +
+      '</matches></round></rounds><standings><pod type="finished"><player id="0099" place="1"/>' +
+      '<player id="0042" place="2"/></pod></standings></tournament>');
+    assert.equal((await uploadBuffer('replace', tdf, { format: 'tdf', targetId: dates[1] })).status, 201);
+    const tom = (await scores(baseline.store.code)).tournaments.find((t) => t.id === dates[1]).players;
+    assert.deepEqual(tom.map(({ popId, points, wins }) => [popId, points, wins]), [['0099', 5, 0], ['0042', 4, 1]]);
+    const disk = JSON.parse(await readFile(dbPath, 'utf8'));
+    assert.deepEqual(disk.stores.find((s) => s.id === storeId).scoringConfig, config);
+  } finally {
+    assert.equal((await request('/store/scoring', 'PUT', baseline.store.scoringConfig, storeToken)).status, 200);
+  }
 });
 
 test('La tienda guarda la temporada y archiva y restaura sus torneos sin perder resultados', async () => {

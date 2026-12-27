@@ -1,4 +1,5 @@
 import { resultId, standings } from './spreadsheet.mjs';
+import { defaultScoring } from './scoring.mjs';
 
 export const tournamentInfo = ({ id, name, active, players, season = '', archived = false, date = '' }) => ({
   id, name, active, season, archived, date, playerCount: players.length
@@ -19,7 +20,7 @@ export const auditResults = (players) => standings(players).map((player) => ({
 }));
 
 export const viewStore = (data, store, includeInactive) => ({
-  store: directoryStore(data, store),
+  store: { ...directoryStore(data, store), scoringConfig: store.scoringConfig ?? defaultScoring() },
   tournaments: listTournaments(data, store.id).filter((t) => includeInactive || t.active)
     .map((t) => ({ ...tournamentInfo(t), players: includeInactive ? auditResults(t.players) :
       standings(t.players).map(({ decklist, ...player }) => player) }))

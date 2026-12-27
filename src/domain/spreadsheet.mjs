@@ -20,6 +20,8 @@ const fields = {
   firstName: ['firstname', 'nombredepila'],
   lastName: ['lastname', 'apellido'],
   category: ['categoria', 'category', 'division'],
+  rank: ['clasificacion', 'posicion', 'puesto', 'rank'],
+  record: ['historialderesultados', 'record'],
   points: ['puntos', 'puntostotales', 'totalpuntos', 'puntaje', 'points', 'totalpoints', 'matchpoints', 'puntosdepartida'],
   wins: ['victorias', 'ganadas', 'wins', 'w'],
   losses: ['derrotas', 'perdidas', 'losses', 'l'],
@@ -52,7 +54,7 @@ export function readTournamentImport(buffer, extension) {
     const matched = Object.fromEntries(Object.entries(fields).map(([key, aliases]) =>
       [key, labels.findIndex((label) => aliases.includes(label))]));
     const hasName = matched.name >= 0 || (extension === '.csv' && matched.firstName >= 0 && matched.lastName >= 0);
-    const hasPoints = matched.points >= 0 ||
+    const hasPoints = matched.points >= 0 || matched.record >= 0 ||
       (extension === '.csv' && ['wins', 'losses', 'ties'].every((key) => matched[key] >= 0));
     if (hasName && hasPoints) {
       if (matched.popId < 0) matched.popId = labels.indexOf('id');
@@ -92,20 +94,32 @@ export function readTournamentImport(buffer, extension) {
     const name = value('name', true) || [value('firstName', true), value('lastName', true)].filter(Boolean).join(' ');
     const player = { name, popId: value('popId', true), category: value('category', true) };
     const decklist = normalizeDecklist(value('decklist'));
-    if (/^(?:\*|nota:)/i.test(player.name) && !player.popId && !decklist && statFields.every((key) => !value(key))) continue;
+    if (/^(?:\*|nota:)/i.test(player.name) && !player.popId && !decklist &&
+        [...statFields, 'rank', 'record'].every((key) => !value(key))) continue;
     const rowNumber = sheetRow + 1;
     if (!player.name || player.name.length > 120 || player.popId.length > 40 || player.category.length > 60) {
       throw new Error('Revisa el nombre, POP ID y categoría de la fila ' + rowNumber + '.');
     }
+    const record = value('record');
+    const parts = /^(\d+)\s*([/-])\s*(\d+)\s*\2\s*(\d+)(?:\s*\((\d+)\))?$/.exec(record);
+    if (record && !parts) throw new Error('Historial de resultados no válido (fila ' + rowNumber + ').');
+    const recordStats = { wins: parts?.[1], losses: parts?.[3], ties: parts?.[4], points: parts?.[5] };
     for (const key of statFields) {
-      const raw = value(key);
+      const raw = value(key) || (columns[key] < 0 ? recordStats[key] : '') || '';
       if ((raw && !/^\d+$/.test(raw)) || Number(raw) > 1_000_000) {
         throw new Error('Los puntos y resultados deben ser enteros entre 0 y 1.000.000 (fila ' + rowNumber + ').');
       }
       player[key] = Number(raw);
     }
-    if (columns.points < 0) player.points = player.wins * 3 + player.ties;
+    if (columns.points < 0 && !parts?.[5]) player.points = player.wins * 3 + player.ties;
     if (player.points > 1_000_000) throw new Error('Los puntos calculados superan 1.000.000 (fila ' + rowNumber + ').');
+    if (columns.rank >= 0) {
+      const rank = value('rank');
+      if (rank && (!/^\d+$/.test(rank) || Number(rank) < 1 || Number(rank) > maxRows)) {
+        throw new Error('Posición no válida (fila ' + rowNumber + ').');
+      }
+      player.rank = rank ? Number(rank) : players.length + 1;
+    }
     if (decklist) player.decklist = decklist;
     players.push(player);
   }
@@ -138,6 +152,7 @@ function playerIndex(players) {
 
 export function mergePlayers(existing, incoming, accumulate) {
   const players = existing.map((player) => ({ ...player }));
+  if (accumulate) for (const player of players) delete player.rank;
   const seen = new Set();
   const { add, find } = playerIndex(players);
   for (const row of incoming) {
@@ -147,7 +162,8 @@ export function mergePlayers(existing, incoming, accumulate) {
       throw new Error('Hay un jugador repetido en el archivo: ' + row.name + '.');
     }
     if (!match) {
-      const added = { ...row };
+      const { rank, ...stats } = row;
+      const added = accumulate ? stats : { ...row };
       players.push(added);
       add(added);
       seen.add(added);
@@ -176,8 +192,9 @@ export function replacePlayers(existing, incoming) {
 }
 
 export function standings(players) {
-  return [...players].sort((a, b) => b.points - a.points || b.wins - a.wins || a.name.localeCompare(b.name, 'es'))
-    .map((player, index) => ({ ...player, position: index + 1 }));
+  return [...players].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) ||
+    b.points - a.points || b.wins - a.wins || a.name.localeCompare(b.name, 'es'))
+    .map(({ rank, ...player }, index) => ({ ...player, position: rank ?? index + 1 }));
 }
 
 function workbook(sheet) {
