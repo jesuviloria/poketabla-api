@@ -19,6 +19,8 @@ alter table public.stores
   add column if not exists city text,
   add column if not exists place text,
   add column if not exists card_image text not null default '';
+alter table public.stores add column if not exists scoring_config jsonb not null
+  default '{"mode":"standard","tiers":[],"participationPoints":0}'::jsonb;
 
 create table if not exists public.users (
   id text primary key,
@@ -97,6 +99,7 @@ create table if not exists public.poketabla_meta (
 create index if not exists poketabla_users_store_idx on public.users (store_id);
 create index if not exists poketabla_tournaments_store_idx on public.tournaments (store_id);
 alter table public.standings add column if not exists decklist text not null default '';
+alter table public.standings add column if not exists source_rank integer;
 create index if not exists poketabla_standings_tournament_idx on public.standings (tournament_id, position);
 create index if not exists poketabla_uploads_store_idx on public.uploads (store_id, created_at desc);
 create index if not exists poketabla_uploads_tournament_idx on public.uploads (tournament_id, store_id);
@@ -150,7 +153,7 @@ returns jsonb language sql stable set search_path = '' as $$
       'stores', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'id', s.id, 'name', s.name, 'city', s.city, 'code', s.access_code, 'active', s.active,
         'country', s.country, 'countryCode', s.country_code, 'state', s.state, 'stateCode', s.state_code, 'place', s.place,
-        'cardImage', s.card_image
+        'cardImage', s.card_image, 'scoringConfig', s.scoring_config
       )) order by s.sort_order) from public.stores s), '[]'::jsonb),
       'users', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'id', u.id, 'email', u.email, 'name', u.name, 'hash', u.password_hash, 'role', u.role,
@@ -164,10 +167,10 @@ returns jsonb language sql stable set search_path = '' as $$
       )) order by t.sort_order)
       from public.tournaments t
       left join (
-        select tournament_id, jsonb_agg(jsonb_build_object(
+        select tournament_id, jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
           'name', player_name, 'popId', pop_id, 'category', category, 'decklist', decklist, 'wins', wins,
-          'ties', ties, 'losses', losses, 'points', points
-        ) order by sort_order) as players
+          'ties', ties, 'losses', losses, 'points', points, 'rank', source_rank
+        )) order by sort_order) as players
         from public.standings group by tournament_id
       ) p on p.tournament_id = t.id), '[]'::jsonb),
       'uploads', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -197,18 +200,20 @@ begin
     raise exception 'Invalid PokeTabla state';
   end if;
 
-  insert into public.stores as target (id, name, city, access_code, active, sort_order, country, country_code, state, state_code, place, card_image)
+  insert into public.stores as target (id, name, city, access_code, active, sort_order, country, country_code, state, state_code, place, card_image, scoring_config)
     select s->>'id', s->>'name', s->>'city', s->>'code', (s->>'active')::boolean, ord,
-      s->>'country', s->>'countryCode', s->>'state', s->>'stateCode', s->>'place', coalesce(s->>'cardImage', '')
+      s->>'country', s->>'countryCode', s->>'state', s->>'stateCode', s->>'place', coalesce(s->>'cardImage', ''),
+      coalesce(nullif(s->'scoringConfig', 'null'::jsonb), '{"mode":"standard","tiers":[],"participationPoints":0}'::jsonb)
     from jsonb_array_elements(p_state->'stores') with ordinality as entries(s, ord)
   on conflict (id) do update set
     name = excluded.name, city = excluded.city, access_code = excluded.access_code,
     active = excluded.active, sort_order = excluded.sort_order, country = excluded.country, country_code = excluded.country_code,
-    state = excluded.state, state_code = excluded.state_code, place = excluded.place, card_image = excluded.card_image
+    state = excluded.state, state_code = excluded.state_code, place = excluded.place, card_image = excluded.card_image,
+    scoring_config = excluded.scoring_config
   where (target.name, target.city, target.access_code, target.active, target.sort_order, target.country, target.country_code,
-      target.state, target.state_code, target.place, target.card_image)
+      target.state, target.state_code, target.place, target.card_image, target.scoring_config)
     is distinct from (excluded.name, excluded.city, excluded.access_code, excluded.active, excluded.sort_order, excluded.country,
-      excluded.country_code, excluded.state, excluded.state_code, excluded.place, excluded.card_image);
+      excluded.country_code, excluded.state, excluded.state_code, excluded.place, excluded.card_image, excluded.scoring_config);
 
   insert into public.users as target (id, email, name, password_hash, role, store_id, active, version, sort_order, must_change_password,
     password_reset_token_hash, password_reset_expires_at, password_reset_requested_at)
@@ -243,22 +248,23 @@ begin
       coalesce(p->>'popId', '') as pop_id, coalesce(p->>'category', '') as category,
       coalesce(p->>'decklist', '') as decklist,
       (p->>'wins')::bigint as wins, (p->>'ties')::bigint as ties, (p->>'losses')::bigint as losses,
-      (p->>'points')::bigint as points, ord
+      (p->>'points')::bigint as points, (p->>'rank')::integer as source_rank, ord
     from jsonb_array_elements(p_state->'tournaments') as tournaments(t)
     cross join lateral jsonb_array_elements(t->'players') with ordinality as entries(p, ord)
   ), removed as (
     delete from public.standings s where not exists (select from players where players.id = s.id)
   )
-  insert into public.standings as target (id, tournament_id, player_name, pop_id, category, decklist, wins, ties, losses, points, position, sort_order)
+  insert into public.standings as target (id, tournament_id, player_name, pop_id, category, decklist, wins, ties, losses, points, position, sort_order, source_rank)
     select id, tournament_id, player_name, pop_id, category, decklist, wins, ties, losses, points,
-      row_number() over (partition by tournament_id order by points desc, wins desc, player_name collate public.poketabla_es, ord), ord
+      coalesce(source_rank, row_number() over (partition by tournament_id order by points desc, wins desc, player_name collate public.poketabla_es, ord)),
+      ord, source_rank
     from players
   on conflict (id) do update set player_name = excluded.player_name, pop_id = excluded.pop_id, category = excluded.category,
     decklist = excluded.decklist, wins = excluded.wins, ties = excluded.ties, losses = excluded.losses,
-    points = excluded.points, position = excluded.position
-  where (target.player_name, target.pop_id, target.category, target.decklist, target.wins, target.ties, target.losses, target.points, target.position)
+    points = excluded.points, position = excluded.position, source_rank = excluded.source_rank
+  where (target.player_name, target.pop_id, target.category, target.decklist, target.wins, target.ties, target.losses, target.points, target.position, target.source_rank)
     is distinct from (excluded.player_name, excluded.pop_id, excluded.category, excluded.decklist, excluded.wins, excluded.ties,
-      excluded.losses, excluded.points, excluded.position);
+      excluded.losses, excluded.points, excluded.position, excluded.source_rank);
 
   insert into public.uploads as target (id, tournament_id, store_id, file_name, file_hash, mode, row_count, created_at, sort_order)
     select u->>'id', u->>'tournamentId', u->>'storeId', u->>'filename', u->>'fileHash', u->>'mode', (u->>'rows')::integer,

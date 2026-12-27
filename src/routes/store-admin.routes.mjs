@@ -7,6 +7,7 @@ import { newCode } from '../domain/access-code.mjs';
 import { recordAudit } from '../domain/audit.mjs';
 import { normalizeDecklist } from '../domain/decklist.mjs';
 import { activeUser, authorizedTournament, scopedStore } from '../domain/permissions.mjs';
+import { applyScoringToPlayers, defaultScoring, normalizeScoring } from '../domain/scoring.mjs';
 import { mergePlayers, readTournamentImport, replacePlayers, resultId, storeTemplate, template } from '../domain/spreadsheet.mjs';
 import { auditResults, listTournaments, tournamentInfo, userInfo } from '../domain/state-views.mjs';
 import { fail, required } from '../domain/validation.mjs';
@@ -48,6 +49,16 @@ export function storeToolsRoutes(db, auth) {
     if (req.user.role !== 'STORE_ADMIN') throw fail(403, 'Solo el administrador de la tienda puede realizar esta acción.');
     req.store = scopedStore(req.snapshot, req.user, req.user.storeId);
     next();
+  });
+  router.put('/scoring', async (req, res) => {
+    const config = normalizeScoring(req.body);
+    await db.update((draft) => {
+      const user = activeUser(draft, req.user.id, req.user.version);
+      const store = scopedStore(draft, user, req.store.id);
+      store.scoringConfig = config;
+      recordAudit(draft, req, user, 'store.scoring.update', 'store', store.id);
+    });
+    res.json(config);
   });
   router.patch('/tournaments/:id/archive', tournamentScope, async (req, res) => {
     const { archived } = req.body ?? {};
@@ -133,7 +144,8 @@ export function storeAdminRoutes(db, auth) {
   router.delete('/store/card-image', ownStore, (req, res) => saveCardImage(req, res, ''));
   router.get('/session', (req, res) => res.json(userInfo(req.user)));
   router.get('/stores/:id', storeScope, (req, res) => {
-    res.json({ store: { cardImage: '', ...req.store }, tournaments: listTournaments(req.snapshot, req.store.id).map(tournamentInfo),
+    res.json({ store: { cardImage: '', scoringConfig: defaultScoring(), ...req.store },
+      tournaments: listTournaments(req.snapshot, req.store.id).map(tournamentInfo),
       uploads: req.snapshot.uploads.filter((entry) => entry.storeId === req.store.id).toReversed() });
   });
   router.post('/stores/:id/code', storeScope, async (req, res) => {
@@ -179,6 +191,10 @@ export function storeAdminRoutes(db, auth) {
     const entry = await db.update((draft) => {
       const user = activeUser(draft, req.user.id, req.user.version);
       const tournament = authorizedTournament(draft, req.params.id, user);
+      const { scoringConfig } = scopedStore(draft, user, tournament.storeId);
+      if (scoringConfig?.mode === 'placement' && mode !== 'replace') {
+        throw fail(400, 'Para asignar puntos por posición, reemplaza los resultados completos de esta fecha.');
+      }
       if (mode === 'accumulate' && forceDuplicate !== 'true') {
         const previousUpload = draft.uploads.findLast((entry) =>
           entry.tournamentId === tournament.id && entry.fileHash === fileHash);
@@ -190,8 +206,14 @@ export function storeAdminRoutes(db, auth) {
       let imported;
       try {
         imported = readTournamentImport(req.file.buffer, extension);
-        tournament.players = mode === 'replace' ? replacePlayers(tournament.players, imported.players)
-          : mergePlayers(tournament.players, imported.players, true);
+        let players = imported.players;
+        if (scoringConfig?.mode === 'placement' && imported.standings) {
+          const ranks = new Map(imported.standings.map(({ popId, place }) => [popId, place]));
+          players = players.map((player) => ({ ...player, rank: ranks.get(player.popId) }));
+        }
+        players = applyScoringToPlayers(players, scoringConfig);
+        tournament.players = mode === 'replace' ? replacePlayers(tournament.players, players)
+          : mergePlayers(tournament.players, players, true);
       } catch (error) { throw fail(400, error.message); }
       if (season !== undefined) tournament.season = season;
       const startDate = imported.metadata?.startDate;

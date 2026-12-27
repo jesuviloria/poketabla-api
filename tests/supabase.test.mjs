@@ -28,9 +28,10 @@ async function mockPostgrest(t, { concurrentWrites = false } = {}) {
     const url = new URL(req.url, 'http://localhost');
     if (req.headers.apikey !== key) return send(403, {});
     if (mock.missing) return send(404, { code: 'PGRST202', message: 'provider details' });
-    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users', '/rest/v1/tournaments', '/rest/v1/standings'].includes(url.pathname)) {
+    if (req.method === 'HEAD' && ['/rest/v1/audit_logs', '/rest/v1/users', '/rest/v1/stores', '/rest/v1/tournaments', '/rest/v1/standings'].includes(url.pathname)) {
       if (url.pathname === '/rest/v1/tournaments') assert.equal(url.searchParams.get('select'), 'season,archived,tournament_date');
-      if (url.pathname === '/rest/v1/standings') assert.equal(url.searchParams.get('select'), 'decklist');
+      if (url.pathname === '/rest/v1/stores') assert.equal(url.searchParams.get('select'), 'scoring_config');
+      if (url.pathname === '/rest/v1/standings') assert.equal(url.searchParams.get('select'), 'decklist,source_rank');
       return send(200, null);
     }
     if (req.method === 'GET' && url.pathname === '/rest/v1/audit_logs') {
@@ -104,10 +105,12 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.equal(login.status, 200);
   const token = login.headers.get('set-cookie')?.match(/^poketabla_session=([^;]+)/)?.[1];
   assert.ok(token);
+  const config = { mode: 'placement', tiers: [{ from: 1, to: 1, points: 5 }], participationPoints: 1 };
+  assert.equal((await request(writer, '/store/scoring', 'PUT', config, token)).status, 200);
   const file = new FormData();
   file.set('mode', 'replace');
   file.set('date', '2026-11-07');
-  file.set('file', new Blob(['Jugador,Puntos,POP ID,Decklist\nJugadora de prueba,42,000123,4 Pikachu\n']), 'resultados.csv');
+  file.set('file', new Blob(['Clasificación,Jugador,Puntos,POP ID,Decklist\n1,Jugadora de prueba,42,000123,4 Pikachu\n']), 'resultados.csv');
   const upload = await request(writer, '/admin/tournaments/pokecenter-1/import', 'POST', file, token);
   assert.equal(upload.status, 201);
   const entry = await upload.json();
@@ -116,7 +119,8 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   assert.equal(mock.tables.tournaments.find(({ id }) => id === 'pokecenter-1').storeId, 'pokecenter');
   assert.deepEqual(mock.tables.standings.filter(({ tournamentId }) => tournamentId === 'pokecenter-1').map(({ popId, points }) => ({
     popId, points
-  })), [{ popId: '000123', points: 42 }]);
+  })), [{ popId: '000123', points: 5 }]);
+  assert.equal(mock.tables.standings.find(({ popId }) => popId === '000123').rank, 1);
   const archive = await request(writer, '/store/tournaments/pokecenter-1/archive', 'PATCH', { season: 'Copa de verano', archived: true }, token);
   assert.equal(archive.status, 200);
   const stored = mock.tables.tournaments.find(({ id }) => id === 'pokecenter-1');
@@ -128,8 +132,10 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   const { code } = await result.json();
   const view = await request(reader, '/stores/pokecenter/standings', 'POST', { code });
   assert.equal(view.status, 200);
-  const [tournament] = (await view.json()).tournaments;
-  assert.equal(tournament.players[0].points, 42);
+  const publicView = await view.json();
+  const [tournament] = publicView.tournaments;
+  assert.deepEqual(publicView.store.scoringConfig, config);
+  assert.equal(tournament.players[0].points, 5);
   assert.equal(Object.hasOwn(tournament.players[0], 'decklist'), false);
   const readerLogin = await request(reader, '/login', 'POST', {
     email: 'admin@pokecenter.com', password: 'Tienda123!'
@@ -149,7 +155,7 @@ test('Supabase inicializa una sola vez y otros servidores leen los cambios sin r
   const audit = await request(reader, '/superadmin/audit-logs', 'GET', undefined, ownerToken);
   assert.equal(audit.status, 200);
   assert.deepEqual((await audit.json()).map(({ action }) => action),
-    ['auth.login', 'auth.login', 'tournament.archive', 'standings.upload', 'auth.login']);
+    ['auth.login', 'auth.login', 'tournament.archive', 'standings.upload', 'store.scoring.update', 'auth.login']);
   assert.equal(mock.inserts, 1);
 });
 

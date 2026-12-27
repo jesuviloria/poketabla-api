@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { defaultScoring } from '../domain/scoring.mjs';
 
 export function openJsonDatabase(path, initialize, restoreOwner) {
   const write = (data) => {
@@ -10,6 +11,7 @@ export function openJsonDatabase(path, initialize, restoreOwner) {
   let current;
   if (existsSync(path)) {
     current = JSON.parse(readFileSync(path, 'utf8'));
+    for (const store of current.stores) store.scoringConfig ??= defaultScoring();
     for (const tournament of current.tournaments) {
       tournament.date ??= '';
       for (const player of tournament.players ?? []) player.decklist ??= '';

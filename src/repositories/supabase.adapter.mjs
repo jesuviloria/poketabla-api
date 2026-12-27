@@ -34,7 +34,9 @@ export async function openSupabaseDatabase(url, key, initialize, restoreOwner) {
   if (usersError) throw storageError(usersError);
   const { error: tournamentsError } = await client.from('tournaments').select('season,archived,tournament_date', { head: true }).limit(1);
   if (tournamentsError) throw storageError(tournamentsError);
-  const { error: standingsError } = await client.from('standings').select('decklist', { head: true }).limit(1);
+  const { error: storesError } = await client.from('stores').select('scoring_config', { head: true }).limit(1);
+  if (storesError) throw storageError(storesError);
+  const { error: standingsError } = await client.from('standings').select('decklist,source_rank', { head: true }).limit(1);
   if (standingsError) throw storageError(standingsError);
   const concurrentWriteError = () => Object.assign(
     new Error('No se pudo guardar el cambio por actividad simultánea. Inténtalo de nuevo.'), { status: 503 });
